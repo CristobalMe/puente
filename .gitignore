@@ -1,0 +1,31 @@
+# Env (real secrets never get committed; the *.example templates do)
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Expo
+app/.expo/
+app/dist/
+app/web-build/
+app/ios/
+app/android/
+app/expo-env.d.ts
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Docker
+pgdata/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
