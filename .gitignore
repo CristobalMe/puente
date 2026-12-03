@@ -30,3 +30,6 @@ pgdata/
 .idea/
 .vscode/
 .ngrok-link.txt
+
+# Deploy leftovers
+.deploy-*.tgz

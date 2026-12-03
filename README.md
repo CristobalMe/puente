@@ -1,13 +1,17 @@
 # Puente — CoDi aunque el cliente no tenga datos
 
-Pagos CoDi para comercios mexicanos con **un solo QR** que sirve en dos casos:
+Pagos CoDi para comercios mexicanos, sobre la API de [pey](https://docs.pey.mx). El comercio cobra con **un solo QR** que sirve en dos casos:
 
-- **Los dos tienen internet.** El cliente escanea el QR con la cámara, sin instalar nada, y paga con CoDi directo de su cuenta desde la app de su banco. El comercio ve "Pagado" al instante (webhook de pey).
-- **El cliente no tiene datos y el comercio sí.** El celular del cliente verifica el QR sin red, firma el pago con su llave P-256 y muestra un QR. El comercio lo escanea y el backend valida y descuenta del saldo precargado, todo en una sola transacción. El cliente se lleva un recibo firmado que también lee sin red.
-- **Saldo de circuito cerrado.** El saldo se recarga con CoDi y solo se gasta en el comercio donde se recargó, como una tarjeta de regalo. Así no se custodian fondos de terceros.
-- **Interfaz bilingüe.** `es-MX` por defecto y `en-US`, con el mismo sistema de diseño plano de ROSS.
+- **Los dos tienen internet.** El cliente escanea el QR con la cámara, sin instalar nada, y aprueba el cobro CoDi en la app de su banco. El dinero cae directo en la CLABE del comercio. El comercio también puede mostrar el QR CoDi oficial de pey.
+- **El cliente no tiene datos y el comercio sí.** El celular del cliente verifica el QR sin red, firma el pago con su llave P-256 y muestra un QR. El comercio lo escanea y el backend valida y descuenta del saldo que el cliente recargó antes con ese comercio. El cliente se lleva un recibo firmado que también lee sin red.
 
-El plan completo (fases hasta la entrega del 12 de diciembre, riesgos y guion del video) está en [`docs/PLAN.md`](docs/PLAN.md).
+Decisiones clave:
+
+- **Comercios sin API key.** Se registran con nombre, celular, PIN y su CLABE; Puente da de alta la CLABE en pey y solo deja cobrar cuando pey la activa.
+- **Saldo de circuito cerrado.** La recarga se paga con CoDi directo a la CLABE del comercio donde se va a gastar. Puente no guarda dinero, solo lleva la cuenta.
+- **El comercio aprueba cada recarga.** El cliente la pide, el comercio la acepta o rechaza en su app, y solo entonces le llega el cobro CoDi al cliente.
+- **Historial** para comercio y cliente (el del cliente se ve también sin conexión).
+- Interfaz en español, diseño plano, animaciones con resortes estilo Apple, sonidos y vibración en los momentos que importan.
 
 ## Arranque rápido
 
@@ -15,47 +19,56 @@ El plan completo (fases hasta la entrega del 12 de diciembre, riesgos y guion de
 docker compose up
 ```
 
-No necesitas un `.env`. En el primer arranque se crea la base de datos, se aplican las migraciones y se cargan los comercios de demo.
+Sin `.env` arranca en **modo sandbox**: pey simulado con un banco de prueba y dos comercios demo (celular `5500000001` / `5500000002`, PIN `1234`).
 
 | Servicio | URL |
 |---|---|
-| API | http://localhost:8000 |
-| Página de pago (flujo A) | `http://localhost:8000/p/<chargeId>` |
-| Banco de prueba (sandbox) | `http://localhost:8000/sandbox/codi/<ref>` |
-| Postgres 16 | `localhost:5432` · usuario/contraseña `puente` / `puente` |
+| API | http://localhost:8000 · salud en `/health` |
+| Página de pago | `http://localhost:8000/p/<chargeId>` |
+| Banco de prueba (solo sandbox) | `http://localhost:8000/sandbox/codi/<ref>` |
+| Postgres 16 | `localhost:5432` · `puente` / `puente` |
 
-**API keys de demo**
+### Producción con pey
 
-| Comercio | Slug | API key |
-|---|---|---|
-| Agua Pura La Esquina | `agua-esquina` | `dev-agua-esquina-key` |
-| Tortillería Lupita | `tortilleria-lupita` | `dev-tortilleria-lupita-key` |
+Crea un `.env` en la raíz (está en `.gitignore`; ver `.env.example`):
+
+```
+PEY_MODE=live
+PEY_API_KEY=sk_live_...
+SEED_DEMO_DATA=false
+# Opcional: webhook registrado en portal.pey.mx → Desarrollador
+PEY_WEBHOOK_SECRET=whsec_...
+```
+
+pey no tiene ambiente de pruebas: se prueba con montos chicos. Sin webhook, el backend consulta a pey cada 5 s para confirmar pagos. Con webhook (Standard Webhooks), la confirmación es inmediata.
 
 ### App (Expo)
 
 ```bash
 cd app
 npm install
-npx expo start
+npx expo start          # o --web para el navegador
 ```
 
-La app usa cámara, SecureStore y biometría, así que necesita un **development build** (`npx expo run:android`, o `eas build --profile development`). Expo Go no incluye la autenticación con Face ID. En la pantalla de inicio, toca **Servidor** y pon la IP de tu laptop en la red Wi-Fi (`make lan`), no `localhost`. Pon el mismo origen en `PUBLIC_API_URL` para que los QR apunten ahí.
+En web, `?api=<origen del backend>` en la URL elige el servidor. En el celular, toca **Cambiar servidor** en la pantalla de inicio y pon la IP de tu laptop en la red Wi-Fi (`make lan`) o un túnel HTTPS. La biometría y la llave segura necesitan un development build (`npx expo run:android` o `eas build --profile development`).
 
-### Pruébalo
+En macOS hay atajos de doble clic: `start.command` (backend con Docker), `actualizar.command` (reinicia sin reconstruir), `app.command` (Expo web en :8082) y `ngrok.command` (túnel público).
 
-1. **Comercio.** En un celular entra a **Soy comercio** con `dev-agua-esquina-key`, teclea $45 y toca **Cobrar**.
-2. **Flujo A (con datos).** Con otro celular, escanea el QR con la cámara normal. Se abre la página de pago; toca **Pagar con la app de mi banco** y luego **Aprobar** en el banco de prueba. La pantalla del comercio cambia a *Pagado · Con CoDi*.
-3. **Recarga.** En **Soy cliente**, toca **Activar mi monedero** y luego **Recargar** $100 en Agua Pura La Esquina. Aprueba en el banco de prueba.
-4. **Flujo B (sin datos).** Pon el celular del cliente en **modo avión**. El comercio genera un cobro nuevo; el cliente toca **Pagar**, escanea el QR, confirma con huella y muestra su QR de pago. El comercio toca **Cliente sin datos: escanear su pago**. El saldo se descuenta y el cliente escanea el recibo para ver su saldo nuevo.
+### Pruébalo (sandbox)
+
+1. **Comercio.** Entra a **Soy comercio → Ya tengo cuenta** con `5500000001` / `1234`, teclea $45 y toca **Cobrar**.
+2. **Con datos.** Con otro celular escanea el QR con la cámara. En la página de pago pon un celular y aprueba en el banco de prueba. El comercio ve *Pagado · Con CoDi*.
+3. **Recarga.** En **Soy cliente** crea tu monedero con tu celular y pide una recarga de $100. El comercio la acepta en su pantalla; apruébala en el banco de prueba.
+4. **Sin datos.** Pon el celular del cliente en modo avión. El comercio genera un cobro nuevo; el cliente toca **Pagar**, escanea, confirma y muestra su QR. El comercio toca **Escanear pago sin datos**. El cliente escanea el recibo para ver su saldo nuevo.
 
 ## Arquitectura
 
 ```
                    ┌──────────── QR único: https://api/p/<id>#<solicitud firmada> ───────────┐
                    │                                                                          │
-celular con datos ─┴─► /p/<id> (página web) ──► pey: Mensaje de Cobro ──► app del banco ──► SPEI
+celular con datos ─┴─► /p/<id> ──► pey: cobro CoDi (push o QR) ──► app del banco ──► CLABE del comercio
                                                                                          │
-                                         webhook firmado (HMAC) ◄────────────────────────┘
+                          webhook Standard Webhooks / consulta cada 5 s ◄────────────────┘
                                                    │
 app comercio ◄── estado (polling / SSE) ── api (Fastify, :8000) ──► db (Postgres 16)
      ▲                                             ▲
@@ -66,64 +79,56 @@ app comercio ◄── estado (polling / SSE) ── api (Fastify, :8000) ──
 | Servicio | Rol |
 |---|---|
 | `db` | Postgres 16. También crea `puente_test` para las pruebas. |
-| `migrate` | Contenedor de una sola ejecución: migraciones SQL y luego el seed. `api` espera a que termine con 0. |
+| `migrate` | Una sola ejecución: migraciones SQL y luego el seed (solo sandbox). |
 | `api` | Node 22 + Fastify 5 + `pg`, con recarga en caliente (`tsx watch`). |
 
 ### Backend (`backend/`)
 
-- `migrations/*.sql`: esquema. Montos siempre en centavos (`bigint`). El saldo es por `(wallet, merchant)` y tiene `CHECK >= 0`. `UNIQUE (wallet_id, counter)` garantiza que un contador nunca se acepta dos veces.
-- `src/crypto/jws.ts`: JWS compacto ES256 con firmas `r||s` de 64 bytes, el mismo formato que produce la app con `@noble/curves`.
-- `src/crypto/issuer.ts`: llave del emisor, con la que se firman solicitudes y recibos. En desarrollo se genera y guarda en Postgres; en producción va en un KMS.
-- `src/pey/`: frontera con pey. `SandboxPey` (sin red, con banco de prueba) y `LivePey`. ⚠️ Las rutas y campos de `LivePey` son provisionales y hay que ajustarlos a la documentación de pey.
-- `src/services/charges.ts`: crea cobros, `redeemWalletPayment` (flujo B, atómico) y `applyPeyEvent` (webhook idempotente, con cobro doble marcado `needs_refund`).
-- Los errores devuelven códigos estables (`{"error": {"code": "errors.insufficient_balance"}}`) que la app traduce. Es el mismo contrato de ROSS.
+- `migrations/`: esquema. Montos en centavos (`bigint`), saldo por `(wallet, merchant)` con `CHECK >= 0`, `UNIQUE (wallet_id, counter)` contra pagos repetidos, `topup_requests` para recargas aprobadas por el comercio.
+- `src/crypto/`: JWS compacto ES256 (firmas `r||s`), el mismo formato que firma la app con `@noble/curves`. La llave del emisor firma solicitudes y recibos.
+- `src/pey/`: `LivePey` (API real: `/bank-account`, `/codi/qr`, `/codi/pn`, `/transaction/*`, webhooks) y `SandboxPey` (sin red).
+- `src/services/`: comercios (alta, PIN con scrypt, sesiones), cobros, liquidación idempotente, recargas, historial y el consultor de pagos.
+- Los errores devuelven códigos estables (`{"error": {"code": "errors.insufficient_balance"}}`) que la app traduce.
 
 | Método | Ruta | Quién | Para qué |
 |---|---|---|---|
+| `POST` | `/v1/merchants/signup` · `/v1/merchants/login` | comercio | Alta con CLABE / entrar con celular y PIN |
+| `GET` | `/v1/merchant/me` · `/v1/merchant/activity` | comercio | Cuenta y estado de la CLABE · historial y totales de hoy |
 | `POST` | `/v1/merchant/charges` | comercio | Crea el cobro y devuelve el QR único |
 | `GET` | `/v1/merchant/charges/:id` (`/events` = SSE) | comercio | Estado del cobro |
-| `POST` | `/v1/merchant/charges/:id/redeem` | comercio | Flujo B: valida el pago firmado y descuenta |
-| `GET` | `/p/:id` · `POST /p/:id/codi` | público | Flujo A: página de pago y Mensaje de Cobro |
-| `POST` | `/v1/wallets` | app | Registra la llave pública del monedero |
-| `GET` | `/v1/wallets/me/balances` | app (`X-Wallet-Auth`) | Saldos por comercio |
-| `POST` | `/v1/wallets/me/topups` | app (`X-Wallet-Auth`) | Recarga por CoDi |
-| `POST` | `/v1/webhooks/pey` | pey | Confirma pagos (firma HMAC sobre el cuerpo crudo) |
-| `GET` | `/v1/issuer/jwks` | app | Llave pública del emisor, que la app fija |
+| `POST` | `/v1/merchant/charges/:id/codi-qr` | comercio | QR CoDi oficial de pey |
+| `POST` | `/v1/merchant/charges/:id/redeem` | comercio | Sin datos: valida el pago firmado y descuenta |
+| `GET` | `/v1/merchant/topups` · `POST …/:id/accept` · `…/:id/reject` | comercio | Solicitudes de recarga |
+| `GET` | `/p/:id` · `POST /p/:id/push` · `GET /p/:id/status` | público | Página de pago con datos |
+| `POST` | `/v1/wallets` | app | Registra el monedero (llave pública + celular) |
+| `GET` | `/v1/wallets/me/balances` · `/v1/wallets/me/activity` | app (`X-Wallet-Auth`) | Saldos por comercio · historial |
+| `POST` | `/v1/wallets/me/topups` · `GET …/:id` · `POST …/:id/cancel` | app | Pedir y seguir una recarga |
+| `POST` | `/v1/wallets/me/charges/:id/push` | app | Pagar un cobro desde la app del banco |
+| `GET` | `/v1/merchants` | app | Comercios con CLABE activa |
+| `POST` | `/v1/webhooks/pey` | pey | Confirma pagos (Standard Webhooks) |
+| `GET` | `/v1/issuer/jwks` | app | Llave pública del emisor |
 
 ### App (`app/`)
 
-- `src/app/`: pantallas con Expo Router. `cliente/` (saldo, escanear, pagar, recargar) y `comercio/` (teclado, cobro con QR, escaneo del pago).
-- `src/lib/jws.ts`: firma y verificación sin red. Es TypeScript puro, así que se prueba con `node --test`.
-- `src/lib/wallet.ts`: llave en SecureStore, biometría antes de cada pago, contador persistido antes de mostrar el QR y caché de saldo.
-- `src/i18n/messages.ts`: una sola tabla con es-MX y en-US, para que las llaves no se desincronicen.
-
-## Sistema de diseño
-
-Es el mismo de ROSS: diseño plano, sin sombras, degradados ni blur. La jerarquía sale de la escala, el peso y bloques de color sólido. Los tokens viven una sola vez en `app/src/theme.ts` (copiados de `ROSS/frontend/src/styles/globals.css`) y las páginas del backend usan los mismos valores en `src/routes/html.ts`.
-
-- **Paleta:** blanco `#FFFFFF`, tinta `#111827`, primario `#3B82F6`, esmeralda `#10B981`, ámbar `#F59E0B`, gris claro `#F3F4F6`, borde `#E5E7EB`.
-- **Accesibilidad:** el texto blanco va sobre `primaryStrong` `#2563EB` (5.2:1). Los bloques esmeralda y ámbar llevan texto tinta.
-- **Tipografía:** Outfit 400–800. Títulos en 800 con tracking `-0.02em`, y etiquetas en mayúsculas con tracking amplio (`Eyebrow`).
-- **Interacción:** al presionar, el elemento cambia de color y escala a 0.97 (el equivalente táctil de `hover:scale-105`). No se usa `elevation`.
-- **Marca:** dos bloques (cliente y comercio) unidos por un arco, el puente. Es la misma geometría plana del logo de ROSS.
+- `src/app/`: pantallas con Expo Router. `cliente/` (saldo, pagar, recargar, historial) y `comercio/` (registro, entrar, teclado con solicitudes de recarga, cobro con QR, historial).
+- `src/lib/jws.ts`: firma y verificación sin red, en TypeScript puro (`node --test`).
+- `src/lib/wallet.ts`: llave en SecureStore, biometría antes de cada pago, contador persistido y caché de saldo e historial.
+- `src/components/motion.tsx`: resortes (response/damping de Apple), control segmentado, palomita de éxito; respeta "reducir movimiento".
+- `src/lib/feedback*.ts` + `sound-spec.ts`: sonidos sintetizados (Web Audio en web, WAV generados en `assets/sounds` para iOS/Android) y vibración.
+- `src/components/scanner*.tsx`: cámara trasera hasta 1080p con enfoque continuo, toque para enfocar, zoom y linterna.
 
 ## Pruebas
 
 ```bash
 make test        # api: tsc + vitest contra Postgres · app: tsc + node --test
-make test-api    # 13 pruebas: interoperabilidad ES256 Node <-> noble, QR único, flujo A con webhook,
-                 # firma de webhook y duplicados, recarga, flujo B, doble cobro, contador reusado,
-                 # saldo insuficiente, comercio ajeno, CoDi después del saldo -> needs_refund
-make test-app    # base64url, verificación de firmas high-S de Node, parseo del QR
 ```
 
-Otros comandos: `make up`, `make down`, `make reset` (borra los volúmenes), `make logs`, `make psql`, `make lan`.
+25 pruebas del backend: registro de comercios, QR único, pago con datos, webhook y duplicados, recargas que esperan al comercio, rechazo y cancelación, pago sin datos, doble cobro, contador reusado, saldo insuficiente, comercio ajeno, historial de ambos lados y el cliente de pey en vivo (con `fetch` simulado).
 
-## Limitaciones conocidas y siguientes pasos
+## Limitaciones conocidas
 
-- **pey live:** `LivePey` tiene endpoints provisionales, y el hackatón solo evalúa integraciones en producción. Es lo primero del plan.
-- **Llave del cliente:** hoy vive en SecureStore y la biometría protege el pago, no la llave. Para producción hay que generarla en el Secure Enclave o StrongBox con un módulo nativo y agregar Key Attestation.
+- **Llave del cliente:** vive en SecureStore y la biometría protege el pago, no la llave. Para producción va en Secure Enclave / StrongBox con Key Attestation.
 - **Devoluciones:** los cobros pagados dos veces quedan en `needs_refund` y se devuelven a mano.
-- **Escala:** el SSE de estado es en memoria, con un solo proceso de `api`. Con varias réplicas hay que pasar a `LISTEN/NOTIFY`.
-- **Fuera de alcance:** el caso en que ninguno de los dos tiene internet. Está diseñado (certificados de saldo y sincronización posterior) pero no implementado.
-- **Regulación:** el saldo es de circuito cerrado. Un saldo usable en varios comercios requiere licencia de fondos de pago electrónico (IFPE) o un banco socio.
+- **Escala:** el SSE es en memoria con un solo proceso de `api`; con réplicas hay que pasar a `LISTEN/NOTIFY`.
+- **Fuera de alcance:** el caso en que ninguno de los dos tiene internet.
+- **Regulación:** el saldo es de circuito cerrado y el dinero va directo al comercio. Un saldo usable en varios comercios requeriría licencia IFPE o un banco socio.
