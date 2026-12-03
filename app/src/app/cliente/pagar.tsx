@@ -1,4 +1,3 @@
-import * as Linking from "expo-linking";
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
@@ -8,6 +7,7 @@ import { Scanner } from "@/components/scanner";
 import { Badge, Body, Button, Card, Eyebrow, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { mxn, parseQr } from "@/lib/qr.ts";
+import { openExternal } from "@/lib/open";
 import { session } from "@/lib/session";
 import { applyReceipt, loadWallet, signPayment } from "@/lib/wallet";
 import { colors, space } from "@/theme";
@@ -75,7 +75,7 @@ export default function Pay() {
         <>
           {online && (
             <View style={{ gap: space.sm }}>
-              <Button title={t("pay.with_codi")} size="lg" onPress={() => Linking.openURL(scanned.url)} />
+              <Button title={t("pay.with_codi")} size="lg" onPress={() => openExternal(scanned.url)} />
               <Body muted>{t("pay.with_codi_hint")}</Body>
             </View>
           )}

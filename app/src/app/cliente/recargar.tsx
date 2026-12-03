@@ -1,10 +1,10 @@
-import * as Linking from "expo-linking";
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { Body, Button, Card, Eyebrow, Row, Screen } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { api } from "@/lib/api";
 import { mxn } from "@/lib/qr.ts";
+import { openExternal } from "@/lib/open";
 import { createTopup } from "@/lib/wallet";
 import { colors } from "@/theme";
 
@@ -35,7 +35,7 @@ export default function Topup() {
     setError(null);
     try {
       const { pay_url } = await createTopup(slug, amount);
-      await Linking.openURL(pay_url); // bank app (sandbox: local fake bank page)
+      await openExternal(pay_url); // bank app (sandbox: local fake bank page)
       setOpened(true);
     } catch (e) {
       setError(errorText(e));

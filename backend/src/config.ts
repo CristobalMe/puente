@@ -5,6 +5,7 @@ const schema = z.object({
   PORT: z.coerce.number().default(8000),
   DATABASE_URL: z.string().default("postgres://puente:puente@localhost:5432/puente"),
   PUBLIC_API_URL: z.string().default("http://localhost:8000"),
+  // Origins allowed to call the API from a browser (the Expo web build). "*" in dev; native apps ignore CORS.
   CORS_ORIGINS: z.string().default("*"),
   LOG_JSON: z.stringbool().default(false),
 

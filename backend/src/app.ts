@@ -22,6 +22,20 @@ export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient
   });
   installErrorHandlers(app);
 
+  // CORS for the Expo web build. Native apps don't send Origin and are unaffected.
+  const allowed = cfg.CORS_ORIGINS.split(",").map((o) => o.trim());
+  app.addHook("onRequest", (req, reply, done) => {
+    const origin = req.headers.origin;
+    if (origin && (allowed.includes("*") || allowed.includes(origin))) {
+      reply.header("access-control-allow-origin", allowed.includes("*") ? "*" : origin);
+      reply.header("access-control-allow-headers", "authorization, content-type, x-wallet-auth");
+      reply.header("access-control-allow-methods", "GET, POST, OPTIONS");
+      reply.header("access-control-max-age", "600");
+      if (req.method === "OPTIONS") return reply.code(204).send();
+    }
+    done();
+  });
+
   const ctx: Ctx = { cfg, db, issuer: await loadIssuer(db), pey: overrides.pey ?? createPey(cfg), events: new ChargeEvents() };
 
   // JSON parser that keeps the raw body (webhook signatures are computed over the exact bytes)

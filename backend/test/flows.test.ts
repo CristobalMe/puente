@@ -84,6 +84,16 @@ describe("step 0 · one QR for both paths", () => {
     expect(payload).toMatchObject({ cid: charge.id, amt: 4500, mname: merchant.name });
   });
 
+  it("answers CORS preflights for the Expo web build", async () => {
+    const res = await app.inject({
+      method: "OPTIONS",
+      url: "/v1/merchant/charges",
+      headers: { origin: "http://localhost:8082", "access-control-request-method": "POST" },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(res.headers["access-control-allow-headers"]).toContain("x-wallet-auth");
+  });
+
   it("rejects merchants without a valid API key", async () => {
     const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { authorization: "Bearer nope" }, payload: { amount_cents: 1 } });
     expect(res.statusCode).toBe(401);

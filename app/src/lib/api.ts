@@ -1,5 +1,5 @@
 import Constants from "expo-constants";
-import * as SecureStore from "expo-secure-store";
+import * as Storage from "./storage";
 
 /**
  * API base URL. Default comes from app.json `extra.apiUrl`; it can be changed in the app
@@ -10,13 +10,13 @@ let cached: string | null = null;
 
 export async function apiUrl() {
   if (cached) return cached;
-  cached = (await SecureStore.getItemAsync(API_KEY)) ?? ((Constants.expoConfig?.extra?.apiUrl as string) || "http://localhost:8000");
+  cached = (await Storage.getItem(API_KEY)) ?? ((Constants.expoConfig?.extra?.apiUrl as string) || "http://localhost:8000");
   return cached;
 }
 
 export async function setApiUrl(url: string) {
   cached = url.replace(/\/+$/, "");
-  await SecureStore.setItemAsync(API_KEY, cached);
+  await Storage.setItem(API_KEY, cached);
 }
 
 /** Error with the backend's stable code (`errors.*`), translated by `t()`. Same contract as ROSS. */

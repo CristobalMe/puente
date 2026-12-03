@@ -1,4 +1,4 @@
-import * as SecureStore from "expo-secure-store";
+import * as Storage from "./storage";
 import { api } from "./api";
 
 /** Merchant side ("Cobrar"). The device authenticates with the merchant's API key. */
@@ -11,20 +11,20 @@ export type Charge = { id: string; amount_cents: number; status: "pending" | "pa
 const headers = () => ({ authorization: `Bearer ${key}` });
 
 export async function loadMerchantKey() {
-  key = key ?? (await SecureStore.getItemAsync(KEY));
+  key = key ?? (await Storage.getItem(KEY));
   return key;
 }
 
 export async function signInMerchant(apiKey: string) {
   key = apiKey.trim();
   const me = await api<Merchant>("/v1/merchant/me", { headers: headers() });
-  await SecureStore.setItemAsync(KEY, key);
+  await Storage.setItem(KEY, key);
   return me;
 }
 
 export async function signOutMerchant() {
   key = null;
-  await SecureStore.deleteItemAsync(KEY);
+  await Storage.deleteItem(KEY);
 }
 
 export const me = () => api<Merchant>("/v1/merchant/me", { headers: headers() });

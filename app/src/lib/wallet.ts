@@ -8,7 +8,9 @@
  */
 import "./random";
 import * as LocalAuthentication from "expo-local-authentication";
+import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
+import * as Storage from "./storage";
 import { api, ApiError } from "./api";
 import { fromHex, newKeyPair, signJws, toHex, verifyIssuerJws, type Jwk } from "./jws.ts";
 import type { ChargeRequest, Receipt } from "./qr.ts";
@@ -23,19 +25,19 @@ let state: State | null = null;
 let secret: Uint8Array | null = null;
 
 async function save() {
-  if (state) await SecureStore.setItemAsync(K.state, JSON.stringify(state));
+  if (state) await Storage.setItem(K.state, JSON.stringify(state));
 }
 
 export async function loadWallet(): Promise<State | null> {
   if (state) return state;
-  const raw = await SecureStore.getItemAsync(K.state);
+  const raw = await Storage.getItem(K.state);
   state = raw ? (JSON.parse(raw) as State) : null;
   return state;
 }
 
 async function secretKey() {
   if (secret) return secret;
-  const hex = await SecureStore.getItemAsync(K.secret);
+  const hex = await Storage.getItem(K.secret);
   if (!hex) throw new ApiError("errors.wallet_missing", 0);
   secret = fromHex(hex);
   return secret;
@@ -47,7 +49,7 @@ export async function activateWallet(phone?: string) {
   if (existing) return existing;
   const kp = newKeyPair(randomBytes(48));
   const { id } = await api<{ id: string }>("/v1/wallets", { body: { public_key: kp.publicKeyB64, ...(phone ? { phone } : {}) } });
-  await SecureStore.setItemAsync(K.secret, toHex(kp.secretKey), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
+  await Storage.setItem(K.secret, toHex(kp.secretKey), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
   secret = kp.secretKey;
   state = { walletId: id, publicKey: kp.publicKeyB64, counter: 0, issuer: null, balances: [], syncedAt: null };
   await refreshIssuer();
@@ -96,8 +98,11 @@ export async function verifyChargeRequest(token: string): Promise<ChargeRequest>
 
 /** Offline: biometrics/PIN, then sign the payment. The merchant's device sends it to the backend. */
 export async function signPayment(req: ChargeRequest, prompt: string) {
-  const auth = await LocalAuthentication.authenticateAsync({ promptMessage: prompt });
-  if (!auth.success) throw new ApiError("errors.auth_cancelled", 0);
+  // Web (demo only) has no device biometrics: the explicit "Pagar" press is the confirmation.
+  if (Platform.OS !== "web") {
+    const auth = await LocalAuthentication.authenticateAsync({ promptMessage: prompt });
+    if (!auth.success) throw new ApiError("errors.auth_cancelled", 0);
+  }
   const s = (await loadWallet())!;
   s.counter += 1; // persisted before showing the QR: a counter is never reused, even if the app crashes
   await save();
