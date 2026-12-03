@@ -1,76 +1,207 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Config } from "../config.js";
-import type { CreatePaymentRequest, CreatedPaymentRequest, PeyClient, PeyEvent } from "./types.js";
+import { PeyError, type BankStatus, type CodiRequest, type PaymentLookup, type PeyClient, type PeyWebhook } from "./types.js";
 
-export function hmacHex(secret: string, body: string) {
-  return createHmac("sha256", secret).update(body).digest("hex");
+// ---------------------------------------------------------------------------------------------
+// Standard Webhooks (https://www.standardwebhooks.com), the scheme pey signs with.
+//   signed content = `${webhook-id}.${webhook-timestamp}.${raw body}`
+//   key            = base64-decoded secret after the "whsec_" prefix
+//   header         = "v1,<base64 HMAC-SHA256>" (several, space-separated, during rotation)
+// ---------------------------------------------------------------------------------------------
+const TOLERANCE_S = 5 * 60;
+
+function webhookKey(secret: string) {
+  return Buffer.from(secret.startsWith("whsec_") ? secret.slice(6) : secret, "base64");
 }
 
-function safeEqualHex(a: string, b: string) {
-  const ab = Buffer.from(a, "hex");
-  const bb = Buffer.from(b, "hex");
-  return ab.length === bb.length && ab.length > 0 && timingSafeEqual(ab, bb);
+export function signStandardWebhook(secret: string, id: string, timestamp: number, body: string) {
+  return `v1,${createHmac("sha256", webhookKey(secret)).update(`${id}.${timestamp}.${body}`).digest("base64")}`;
 }
 
-// Webhook body shape. ⚠️ Adjust to pey's real payload once you have their docs.
+export function verifyStandardWebhook(secret: string, raw: string, headers: Record<string, string | string[] | undefined>) {
+  const h = (k: string) => {
+    const v = headers[k];
+    return Array.isArray(v) ? v[0] : v;
+  };
+  const id = h("webhook-id");
+  const ts = Number(h("webhook-timestamp"));
+  const sigs = h("webhook-signature");
+  if (!secret || !id || !Number.isFinite(ts) || !sigs) return false;
+  if (Math.abs(Date.now() / 1000 - ts) > TOLERANCE_S) return false;
+  const expected = Buffer.from(signStandardWebhook(secret, id, ts, raw).slice(3), "base64");
+  return sigs.split(" ").some((s) => {
+    const [version, value] = s.split(",");
+    if (version !== "v1" || !value) return false;
+    const got = Buffer.from(value, "base64");
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  });
+}
+
+// pey's payment events are flat objects (docs.pey.mx/docs/webhooks/codi/qr and /pn).
 const webhookSchema = z.object({
-  id: z.string(),
-  data: z.object({
-    id: z.string(),
-    status: z.enum(["paid", "rejected", "expired"]),
-  }),
+  type: z.string(),
+  transactionId: z.string(),
+  amount: z.number(),
+  codiQrId: z.string().optional(),
+  metadata: z.object({ externalMetadata: z.record(z.string(), z.unknown()).optional() }).partial().optional(),
 });
 
-abstract class BasePey implements PeyClient {
-  abstract readonly mode: "sandbox" | "live";
-  constructor(protected cfg: Config) {}
-  abstract createPaymentRequest(input: CreatePaymentRequest): Promise<CreatedPaymentRequest>;
-
-  verifyWebhook(rawBody: string, signature: string | undefined) {
-    if (!signature) return false;
-    return safeEqualHex(hmacHex(this.cfg.PEY_WEBHOOK_SECRET, rawBody), signature.replace(/^sha256=/, ""));
-  }
-
-  parseWebhook(body: unknown): PeyEvent {
-    const b = webhookSchema.parse(body);
-    return { eventId: b.id, providerRef: b.data.id, status: b.data.status };
-  }
+function parsePeyWebhook(body: unknown): PeyWebhook {
+  const b = webhookSchema.parse(body);
+  const ref = b.metadata?.externalMetadata?.pr;
+  return {
+    type: b.type,
+    transactionId: b.transactionId,
+    reference: typeof ref === "string" ? ref : undefined,
+    codiQrId: b.codiQrId,
+    amountCents: Math.round(b.amount * 100),
+  };
 }
 
-/**
- * Sandbox: no network. The pay URL opens a local "bank app" page (/sandbox/codi/:ref)
- * with Approve / Reject buttons that emit a signed webhook, exactly like pey would.
- */
-export class SandboxPey extends BasePey {
+const pesos = (cents: number) => Math.round(cents) / 100;
+const concept40 = (s: string) => s.replace(/[^\p{L}\p{N} .,#\-]/gu, "").slice(0, 40) || "Pago";
+
+// ---------------------------------------------------------------------------------------------
+// Sandbox: no network. QR strings and push "notifications" point to a local fake bank page
+// (/sandbox/codi/:ref) whose Approve button settles the payment exactly like a pey webhook would.
+// ---------------------------------------------------------------------------------------------
+export class SandboxPey implements PeyClient {
   readonly mode = "sandbox" as const;
-  async createPaymentRequest(input: CreatePaymentRequest): Promise<CreatedPaymentRequest> {
+  constructor(private cfg: Config) {}
+
+  private url(ref: string, origin?: string) {
+    return `${origin ?? this.cfg.PUBLIC_API_URL}/sandbox/codi/${ref}`;
+  }
+  async createQr(i: CodiRequest) {
     const ref = `sbx_${randomBytes(9).toString("base64url")}`;
-    return { providerRef: ref, payUrl: `${input.origin ?? this.cfg.PUBLIC_API_URL}/sandbox/codi/${ref}` };
+    return { providerRef: ref, qrString: this.url(ref, i.origin) };
+  }
+  async createPush(i: CodiRequest & { phone: string }) {
+    const ref = `sbx_${randomBytes(9).toString("base64url")}`;
+    return { providerRef: ref, sandboxUrl: this.url(ref, i.origin) };
+  }
+  async registerBankAccount() {
+    return { id: `sbx_bank_${randomBytes(8).toString("hex")}`, status: "ACTIVE" as BankStatus };
+  }
+  async getBankAccount() {
+    return { status: "ACTIVE" as BankStatus };
+  }
+  async lookupPayment(): Promise<PaymentLookup> {
+    return { paid: false };
+  }
+  async checkAuth() {
+    return "ok" as const;
+  }
+  verifyWebhook(raw: string, headers: Record<string, string | string[] | undefined>) {
+    return verifyStandardWebhook(this.cfg.PEY_WEBHOOK_SECRET, raw, headers);
+  }
+  parseWebhook(body: unknown) {
+    return parsePeyWebhook(body);
   }
 }
 
-/**
- * Live: real pey API. ⚠️ Endpoint path and field names below are placeholders:
- * replace them with the ones in pey's docs. The hackathon only scores integrations
- * running in pey's production environment.
- */
-export class LivePey extends BasePey {
+// ---------------------------------------------------------------------------------------------
+// Live: https://api.pey.mx with `Authorization: Bearer <api key>`.
+// ---------------------------------------------------------------------------------------------
+export class LivePey implements PeyClient {
   readonly mode = "live" as const;
-  async createPaymentRequest(input: CreatePaymentRequest): Promise<CreatedPaymentRequest> {
-    const res = await fetch(`${this.cfg.PEY_API_URL}/codi/payment-requests`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${this.cfg.PEY_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        amount: input.amountCents / 100,
-        concept: input.concept.slice(0, 40),
-        reference: input.reference,
-        ...(input.phone ? { phone: input.phone } : {}),
-      }),
+  constructor(
+    private cfg: Config,
+    private fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private async call<T>(method: "GET" | "POST", path: string, body?: object): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.cfg.PEY_API_URL}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${this.cfg.PEY_API_KEY}`, ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (err) {
+      throw new PeyError(503, "NETWORK", (err as Error).message);
+    }
+    const text = await res.text();
+    const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    if (!res.ok) {
+      const e = (data.error ?? {}) as { type?: string; message?: string };
+      throw new PeyError(res.status, e.type ?? `HTTP_${res.status}`, e.message ?? text.slice(0, 200));
+    }
+    return data as T;
+  }
+
+  private meta(i: CodiRequest) {
+    return { pr: i.reference };
+  }
+
+  async createQr(i: CodiRequest) {
+    const r = await this.call<{ id: string; qrString: string }>("POST", "/codi/qr", {
+      amount: pesos(i.amountCents),
+      concept: concept40(i.concept),
+      expiration: Math.max(360, i.expirationS),
+      ...(i.bankAccountId ? { bankAccountId: i.bankAccountId } : {}),
+      metadata: this.meta(i),
     });
-    if (!res.ok) throw new Error(`pey ${res.status}: ${await res.text()}`);
-    const body = (await res.json()) as { id: string; payment_url: string };
-    return { providerRef: body.id, payUrl: body.payment_url };
+    return { providerRef: r.id, qrString: r.qrString };
+  }
+
+  async createPush(i: CodiRequest & { phone: string }) {
+    const r = await this.call<{ transactionId: string; codiId: string }>("POST", "/codi/pn", {
+      amount: pesos(i.amountCents),
+      phoneNumber: i.phone.replace(/\D/g, "").slice(-10),
+      concept: concept40(i.concept),
+      expiration: Math.max(360, i.expirationS),
+      ...(i.bankAccountId ? { bankAccountId: i.bankAccountId } : {}),
+      metadata: this.meta(i),
+    });
+    return { providerRef: r.transactionId };
+  }
+
+  async registerBankAccount(i: { alias: string; name: string; clabe: string; entity: "PERSON" | "BUSINESS"; taxId?: string }) {
+    const r = await this.call<{ id: string; codiStatus: BankStatus }>("POST", "/bank-account", {
+      alias: i.alias.slice(0, 255),
+      name: i.name.slice(0, 255),
+      clabe: i.clabe,
+      entity: i.entity,
+      ...(i.taxId ? { taxId: i.taxId } : {}),
+    });
+    return { id: r.id, status: r.codiStatus };
+  }
+
+  async getBankAccount(id: string) {
+    const r = await this.call<{ codiStatus: BankStatus; errorMessage?: string }>("GET", `/bank-account/${encodeURIComponent(id)}`);
+    return { status: r.codiStatus, errorMessage: r.errorMessage };
+  }
+
+  async lookupPayment(kind: "qr" | "push", providerRef: string): Promise<PaymentLookup> {
+    if (kind === "push") {
+      const t = await this.call<{ id: string; status: "PENDING" | "PAID" }>("GET", `/transaction/${encodeURIComponent(providerRef)}`);
+      return t.status === "PAID" ? { paid: true, transactionId: t.id } : { paid: false };
+    }
+    const list = await this.call<{ items: { id: string; status: string }[] }>(
+      "GET",
+      `/transaction/codi/qr/${encodeURIComponent(providerRef)}`,
+    );
+    const paid = list.items?.find((t) => t.status === "PAID");
+    return paid ? { paid: true, transactionId: paid.id } : { paid: false };
+  }
+
+  async checkAuth() {
+    try {
+      await this.call("GET", "/transaction/api-key");
+      return "ok" as const;
+    } catch (err) {
+      return err instanceof PeyError && (err.status === 401 || err.status === 403) ? ("unauthorized" as const) : ("error" as const);
+    }
+  }
+
+  verifyWebhook(raw: string, headers: Record<string, string | string[] | undefined>) {
+    return verifyStandardWebhook(this.cfg.PEY_WEBHOOK_SECRET, raw, headers);
+  }
+  parseWebhook(body: unknown) {
+    return parsePeyWebhook(body);
   }
 }
 

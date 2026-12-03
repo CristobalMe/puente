@@ -1,36 +1,58 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
 import { requestOrigin } from "../origin.js";
-import { sha256hex } from "../crypto/jws.js";
-import { unauthorized } from "../errors.js";
-import { createCharge, getCharge, publicCharge, redeemWalletPayment } from "../services/charges.js";
-
-type Merchant = { id: string; name: string; slug: string };
-
-async function merchantFromRequest(ctx: Ctx, req: FastifyRequest): Promise<Merchant> {
-  const auth = req.headers.authorization ?? "";
-  const key = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!key) throw unauthorized();
-  const m = (await ctx.db.query("SELECT id, name, slug FROM merchants WHERE api_key_hash = $1", [sha256hex(key)])).rows[0];
-  if (!m) throw unauthorized();
-  return m as Merchant;
-}
+import { codiQrForCharge, createCharge, getCharge, publicCharge, redeemWalletPayment } from "../services/charges.js";
+import { login, logout, merchantFromRequest, publicMerchant, refreshBankStatus, signup } from "../services/merchants.js";
 
 const idParams = z.object({ id: z.uuid() });
+const phone = z.string().transform((s) => s.replace(/\D/g, "")).pipe(z.string().regex(/^(52)?\d{10}$/));
+const pin = z.string().regex(/^\d{4,6}$/);
 
-/** Merchant device API (the "Cobrar" side of the app). Auth: `Authorization: Bearer <merchant API key>`. */
+/** Merchant side of the app. Auth: phone + PIN -> session token (`Authorization: Bearer <token>`). */
 export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get("/v1/merchant/me", async (req) => {
-    const m = await merchantFromRequest(ctx, req);
-    return { id: m.id, name: m.name, slug: m.slug };
+  app.post("/v1/merchants/signup", async (req, reply) => {
+    const body = z
+      .object({
+        business_name: z.string().trim().min(2).max(80),
+        phone,
+        pin,
+        owner_name: z.string().trim().min(3).max(120),
+        clabe: z.string().transform((s) => s.replace(/\D/g, "")).pipe(z.string().length(18)),
+        entity: z.enum(["PERSON", "BUSINESS"]),
+        tax_id: z
+          .string()
+          .trim()
+          .transform((s) => s.toUpperCase())
+          .pipe(z.string().regex(/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/))
+          .optional()
+          .or(z.literal("").transform(() => undefined)),
+      })
+      .parse(req.body);
+    reply.status(201);
+    return signup(ctx, body);
   });
 
-  // Step 0: create the charge. Returns the single QR that serves both paths.
+  app.post("/v1/merchants/login", async (req) => {
+    const body = z.object({ phone, pin }).parse(req.body);
+    return login(ctx, body.phone, body.pin);
+  });
+
+  app.post("/v1/merchant/logout", async (req) => {
+    await logout(ctx, req);
+    return { ok: true };
+  });
+
+  app.get("/v1/merchant/me", async (req) => {
+    const m = await refreshBankStatus(ctx, await merchantFromRequest(ctx, req));
+    return publicMerchant(m);
+  });
+
+  // Step 0: create the charge. Returns the Puente QR (works with or without the customer's data).
   app.post("/v1/merchant/charges", async (req, reply) => {
-    const m = await merchantFromRequest(ctx, req);
+    const m = await refreshBankStatus(ctx, await merchantFromRequest(ctx, req));
     const body = z
-      .object({ amount_cents: z.number().int().positive().max(1_000_000), description: z.string().max(80).optional() })
+      .object({ amount_cents: z.number().int().positive().max(1_000_000_00), description: z.string().max(40).optional() })
       .parse(req.body);
     reply.status(201);
     return createCharge(ctx, m, body.amount_cents, body.description, requestOrigin(req, ctx.cfg));
@@ -40,6 +62,13 @@ export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
     const m = await merchantFromRequest(ctx, req);
     const { id } = idParams.parse(req.params);
     return publicCharge(await getCharge(ctx, id, m.id));
+  });
+
+  // Real CoDi QR from pey for this charge: the customer scans it from their bank app.
+  app.post("/v1/merchant/charges/:id/codi-qr", async (req) => {
+    const m = await merchantFromRequest(ctx, req);
+    const { id } = idParams.parse(req.params);
+    return codiQrForCharge(ctx, m.id, id, requestOrigin(req, ctx.cfg));
   });
 
   // Live status for the merchant screen (Server-Sent Events). The app can also just poll GET above.

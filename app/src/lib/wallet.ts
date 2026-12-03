@@ -44,11 +44,13 @@ async function secretKey() {
 }
 
 /** Needs internet once: creates the key pair, registers the public key and pins the issuer key. */
-export async function activateWallet(phone?: string) {
+export async function activateWallet(phone: string, name?: string) {
   const existing = await loadWallet();
   if (existing) return existing;
   const kp = newKeyPair(randomBytes(48));
-  const { id } = await api<{ id: string }>("/v1/wallets", { body: { public_key: kp.publicKeyB64, ...(phone ? { phone } : {}) } });
+  const { id } = await api<{ id: string }>("/v1/wallets", {
+    body: { public_key: kp.publicKeyB64, phone, ...(name ? { name } : {}) },
+  });
   await Storage.setItem(K.secret, toHex(kp.secretKey), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
   secret = kp.secretKey;
   state = { walletId: id, publicKey: kp.publicKeyB64, counter: 0, issuer: null, balances: [], syncedAt: null };
@@ -80,12 +82,23 @@ export async function syncBalances() {
   return s.balances;
 }
 
+/** Online: CoDi push to the customer's own phone; paid to that merchant (closed-loop balance). */
 export async function createTopup(merchantSlug: string, amountCents: number) {
-  return api<{ pay_url: string; payment_request_id: string }>("/v1/wallets/me/topups", {
+  return api<{ payment_request_id: string; sandbox_url: string | null }>("/v1/wallets/me/topups", {
     headers: await authHeader(),
     body: { merchant_slug: merchantSlug, amount_cents: amountCents },
   });
 }
+
+/** Online: pay a scanned charge straight from the bank account (CoDi push to this phone). */
+export async function pushForCharge(chargeId: string) {
+  return api<{ payment_request_id: string; sandbox_url: string | null }>(`/v1/wallets/me/charges/${chargeId}/push`, {
+    headers: await authHeader(),
+    body: {},
+  });
+}
+
+export const chargeStatus = (chargeId: string) => api<{ status: string; paid_via: string | null }>(`/p/${chargeId}/status`);
 
 /** Offline: proves a merchant QR is genuine with the pinned issuer key. */
 export async function verifyChargeRequest(token: string): Promise<ChargeRequest> {
@@ -106,14 +119,9 @@ export async function signPayment(req: ChargeRequest, prompt: string) {
   const s = (await loadWallet())!;
   s.counter += 1; // persisted before showing the QR: a counter is never reused, even if the app crashes
   await save();
-  return signJws(await secretKey(), s.walletId, "puente.pay", {
-    wid: s.walletId,
-    cid: req.cid,
-    amt: req.amt,
-    non: req.non,
-    ctr: s.counter,
-    iat: Math.floor(Date.now() / 1000),
-  });
+  // Kept short so the QR stays easy to scan: the wallet id travels in the header (kid);
+  // nonce + counter are the replay guards.
+  return signJws(await secretKey(), s.walletId, "puente.pay", { cid: req.cid, amt: req.amt, non: req.non, ctr: s.counter });
 }
 
 /** Offline: the merchant's receipt QR updates the cached balance. */

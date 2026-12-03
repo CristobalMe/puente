@@ -27,7 +27,7 @@ export class WalletSim {
 
   pay(req: { cid: string; amt: number; non: string }) {
     this.counter += 1;
-    return this.sign("puente.pay", { wid: this.id, cid: req.cid, amt: req.amt, non: req.non, ctr: this.counter, iat: Math.floor(Date.now() / 1000) });
+    return this.sign("puente.pay", { cid: req.cid, amt: req.amt, non: req.non, ctr: this.counter });
   }
 }
 

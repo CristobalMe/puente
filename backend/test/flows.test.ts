@@ -1,6 +1,7 @@
 /**
- * End-to-end flows against a real Postgres (TEST_DATABASE_URL). Covers both designed paths:
- *   A) both online   -> CoDi through pey (sandbox) -> webhook -> charge paid
+ * End-to-end flows against a real Postgres (TEST_DATABASE_URL), pey in sandbox mode:
+ *   onboarding: merchant signs up with phone + PIN + CLABE (no API keys)
+ *   A) both online    -> CoDi push / QR -> bank approves -> charge paid
  *   B) client offline -> signed wallet payment -> merchant redeems online -> balance debited
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -9,20 +10,27 @@ import pg from "pg";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { createPool, type Db } from "../src/db.js";
-import { hmacHex } from "../src/pey/client.js";
+import { signStandardWebhook } from "../src/pey/client.js";
 import { migrate } from "../scripts/migrate.js";
-import { DEMO_MERCHANTS, seed } from "../scripts/seed.js";
+import { DEMO_MERCHANTS, DEMO_PIN, seed } from "../scripts/seed.js";
 import { verifyIssuerJws, WalletSim } from "./wallet-sim.js";
 
 const url = process.env.TEST_DATABASE_URL ?? "postgres://puente:puente@localhost:5432/puente_test";
-const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: "test-secret", PUBLIC_API_URL: "http://test" });
-const merchant = DEMO_MERCHANTS[0]!;
-const otherMerchant = DEMO_MERCHANTS[1]!;
-const auth = { authorization: `Bearer ${merchant.apiKey}` };
+const SECRET = `whsec_${Buffer.from("test-secret-test-secret-32bytes!").toString("base64")}`;
+const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test" });
+const demo = DEMO_MERCHANTS[0]!;
 
 let app: FastifyInstance;
 let db: Db;
 let jwk: { x: string; y: string };
+let auth: Record<string, string>;
+let otherAuth: Record<string, string>;
+
+async function loginAs(phone: string) {
+  const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone, pin: DEMO_PIN } });
+  expect(res.statusCode).toBe(200);
+  return { authorization: `Bearer ${res.json().token}` };
+}
 
 beforeAll(async () => {
   const admin = new pg.Client({ connectionString: url });
@@ -32,8 +40,10 @@ beforeAll(async () => {
   await migrate(url, () => {});
   await seed(url, () => {});
   db = createPool(url);
-  ({ app } = await buildApp(cfg, db));
+  ({ app } = await buildApp(cfg, db, { noPoller: true }));
   jwk = (await app.inject({ url: "/v1/issuer/jwks" })).json().keys[0];
+  auth = await loginAs(demo.phone);
+  otherAuth = await loginAs(DEMO_MERCHANTS[1]!.phone);
 });
 
 afterAll(async () => {
@@ -45,34 +55,71 @@ beforeEach(async () => {
   await db.query("TRUNCATE ledger_entries, wallet_payments, payment_requests, charges, wallet_balances, wallets, webhook_events CASCADE");
 });
 
-async function newCharge(amount = 4500) {
-  const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: auth, payload: { amount_cents: amount } });
+async function newCharge(amount = 4500, headers = auth) {
+  const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers, payload: { amount_cents: amount } });
   expect(res.statusCode).toBe(201);
   return res.json() as { charge: { id: string; status: string }; request: string; qr: string };
 }
 
-async function bankApproves(payUrl: string) {
-  const ref = payUrl.split("/").pop()!;
-  const res = await app.inject({ method: "POST", url: `/sandbox/codi/${ref}/approve` });
-  expect(res.statusCode).toBe(200);
+async function bankApproves(sandboxUrl: string) {
+  const ref = sandboxUrl.split("/").pop()!;
+  expect((await app.inject({ method: "POST", url: `/sandbox/codi/${ref}/approve` })).statusCode).toBe(200);
+}
+
+async function newWallet(phone = "5512345678") {
+  const w = new WalletSim();
+  w.id = (await app.inject({ method: "POST", url: "/v1/wallets", payload: { public_key: w.publicKeyB64, phone } })).json().id;
+  return w;
 }
 
 async function newWalletWithBalance(cents: number) {
-  const w = new WalletSim();
-  w.id = (await app.inject({ method: "POST", url: "/v1/wallets", payload: { public_key: w.publicKeyB64 } })).json().id;
+  const w = await newWallet();
   const topup = await app.inject({
     method: "POST",
     url: "/v1/wallets/me/topups",
     headers: { "x-wallet-auth": w.auth() },
-    payload: { merchant_slug: merchant.slug, amount_cents: cents },
+    payload: { merchant_slug: demo.slug, amount_cents: cents },
   });
   expect(topup.statusCode).toBe(201);
-  await bankApproves(topup.json().pay_url);
+  await bankApproves(topup.json().sandbox_url);
   return w;
 }
 
-const redeem = (chargeId: string, payment: string) =>
-  app.inject({ method: "POST", url: `/v1/merchant/charges/${chargeId}/redeem`, headers: auth, payload: { payment } });
+const redeem = (chargeId: string, payment: string, headers = auth) =>
+  app.inject({ method: "POST", url: `/v1/merchant/charges/${chargeId}/redeem`, headers, payload: { payment } });
+
+describe("onboarding · merchants without API keys", () => {
+  const signup = {
+    business_name: "Purificadora El Manantial",
+    phone: "55 9876 5432",
+    pin: "2580",
+    owner_name: "Juan Pérez",
+    clabe: "002010077777777771",
+    entity: "PERSON",
+  };
+
+  it("signs up with phone + PIN + CLABE and can charge right away", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/signup", payload: signup });
+    expect(res.statusCode).toBe(201);
+    const { token, merchant } = res.json();
+    expect(merchant).toMatchObject({ name: signup.business_name, phone: "5598765432", clabe_last4: "7771", can_charge: true });
+    await newCharge(1000, { authorization: `Bearer ${token}` });
+  });
+
+  it("rejects a CLABE with a bad check digit, a taken phone and a wrong PIN", async () => {
+    const bad = await app.inject({ method: "POST", url: "/v1/merchants/signup", payload: { ...signup, phone: "5500001111", clabe: "002010077777777772" } });
+    expect(bad.json().error.code).toBe("errors.clabe_invalid");
+    const taken = await app.inject({ method: "POST", url: "/v1/merchants/signup", payload: { ...signup, phone: demo.phone } });
+    expect(taken.json().error.code).toBe("errors.phone_taken");
+    const wrong = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: demo.phone, pin: "0000" } });
+    expect(wrong.statusCode).toBe(401);
+  });
+
+  it("refuses requests without a session", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { authorization: "Bearer nope" }, payload: { amount_cents: 1 } });
+    expect(res.statusCode).toBe(401);
+  });
+});
 
 describe("step 0 · one QR for both paths", () => {
   it("QR = pay page URL + issuer-signed request in the fragment, verifiable offline", async () => {
@@ -81,21 +128,15 @@ describe("step 0 · one QR for both paths", () => {
     expect(path).toBe(`http://test/p/${charge.id}`);
     const { ok, payload } = verifyIssuerJws(fragment!, jwk);
     expect(ok).toBe(true);
-    expect(payload).toMatchObject({ cid: charge.id, amt: 4500, mname: merchant.name });
+    expect(payload).toMatchObject({ cid: charge.id, amt: 4500, mname: demo.name });
   });
 
   it("behind a tunnel, QR and bank links use the origin the caller came through", async () => {
-    const fwd = { ...auth, "x-forwarded-host": "abc.ngrok-free.app", "x-forwarded-proto": "https" };
-    const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: fwd, payload: { amount_cents: 100 } });
-    const { qr, charge } = res.json();
+    const fwd = { "x-forwarded-host": "abc.ngrok-free.app", "x-forwarded-proto": "https" };
+    const { qr, charge } = (await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { ...auth, ...fwd }, payload: { amount_cents: 100 } })).json();
     expect(qr.startsWith(`https://abc.ngrok-free.app/p/${charge.id}#`)).toBe(true);
-    const codi = await app.inject({
-      method: "POST",
-      url: `/p/${charge.id}/codi`,
-      headers: { "x-forwarded-host": "abc.ngrok-free.app", "x-forwarded-proto": "https" },
-      payload: {},
-    });
-    expect(codi.json().pay_url.startsWith("https://abc.ngrok-free.app/sandbox/codi/")).toBe(true);
+    const push = await app.inject({ method: "POST", url: `/p/${charge.id}/push`, headers: fwd, payload: { phone: "5512345678" } });
+    expect(push.json().sandbox_url.startsWith("https://abc.ngrok-free.app/sandbox/codi/")).toBe(true);
   });
 
   it("answers CORS preflights for the Expo web build", async () => {
@@ -107,48 +148,58 @@ describe("step 0 · one QR for both paths", () => {
     expect(res.statusCode).toBe(204);
     expect(res.headers["access-control-allow-headers"]).toContain("x-wallet-auth");
   });
-
-  it("rejects merchants without a valid API key", async () => {
-    const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { authorization: "Bearer nope" }, payload: { amount_cents: 1 } });
-    expect(res.statusCode).toBe(401);
-    expect(res.json().error.code).toBe("errors.unauthorized");
-  });
 });
 
 describe("path A · both online (CoDi)", () => {
-  it("pay page -> CoDi request -> bank approves -> webhook -> charge paid", async () => {
+  it("pay page -> CoDi push to the customer's phone -> bank approves -> charge paid", async () => {
     const { charge } = await newCharge(4500);
     expect((await app.inject({ url: `/p/${charge.id}` })).statusCode).toBe(200);
-    const codi = (await app.inject({ method: "POST", url: `/p/${charge.id}/codi`, payload: {} })).json();
-    await bankApproves(codi.pay_url);
+    const push = (await app.inject({ method: "POST", url: `/p/${charge.id}/push`, payload: { phone: "55 1234 5678" } })).json();
+    await bankApproves(push.sandbox_url);
     const status = (await app.inject({ url: `/v1/merchant/charges/${charge.id}`, headers: auth })).json();
     expect(status).toMatchObject({ status: "paid", paid_via: "codi" });
   });
 
-  it("webhook with a bad signature is refused; duplicates are ignored", async () => {
+  it("merchant can show a real CoDi QR (reused while pending)", async () => {
+    const { charge } = await newCharge(4500);
+    const a = (await app.inject({ method: "POST", url: `/v1/merchant/charges/${charge.id}/codi-qr`, headers: auth })).json();
+    const b = (await app.inject({ method: "POST", url: `/v1/merchant/charges/${charge.id}/codi-qr`, headers: auth })).json();
+    expect(a.qr_string).toBe(b.qr_string);
+    await bankApproves(a.qr_string);
+    expect((await app.inject({ url: `/p/${charge.id}/status` })).json().status).toBe("paid");
+  });
+
+  it("pey webhook (Standard Webhooks) settles once; bad signatures are refused", async () => {
     const { charge } = await newCharge(100);
-    const codi = (await app.inject({ method: "POST", url: `/p/${charge.id}/codi`, payload: {} })).json();
-    const ref = codi.pay_url.split("/").pop();
-    const body = JSON.stringify({ id: "evt_1", data: { id: ref, status: "paid" } });
-    const bad = await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers: { "content-type": "application/json", "x-pey-signature": "00" }, payload: body });
+    const qr = (await app.inject({ method: "POST", url: `/v1/merchant/charges/${charge.id}/codi-qr`, headers: auth })).json();
+    const body = JSON.stringify({
+      type: "codi.qr.payment_received",
+      transactionId: "01TX0000000000000000000001",
+      amount: 1,
+      codiQrId: "x",
+      metadata: { externalMetadata: { pr: qr.payment_request_id } },
+    });
+    const ts = Math.floor(Date.now() / 1000);
+    const headers = { "content-type": "application/json", "webhook-id": "msg_1", "webhook-timestamp": String(ts) };
+    const bad = await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers: { ...headers, "webhook-signature": "v1,AAAA" }, payload: body });
     expect(bad.statusCode).toBe(401);
-    const headers = { "content-type": "application/json", "x-pey-signature": hmacHex("test-secret", body) };
-    expect((await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers, payload: body })).json().outcome).toBe("charge_paid");
-    expect((await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers, payload: body })).json().outcome).toBe("duplicate");
+    const good = { ...headers, "webhook-signature": signStandardWebhook(SECRET, "msg_1", ts, body) };
+    expect((await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers: good, payload: body })).json().outcome).toBe("charge_paid");
+    expect((await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers: good, payload: body })).json().outcome).toBe("already_settled");
   });
 });
 
 describe("path B · client offline, merchant online (prepaid balance)", () => {
-  it("top-up via CoDi credits the balance at that merchant only", async () => {
+  it("top-up via CoDi push credits the balance at that merchant only", async () => {
     const w = await newWalletWithBalance(20000);
     const res = await app.inject({ url: "/v1/wallets/me/balances", headers: { "x-wallet-auth": w.auth() } });
-    expect(res.json().balances).toEqual([expect.objectContaining({ merchant_slug: merchant.slug, balance_cents: 20000 })]);
+    expect(res.json().balances).toEqual([expect.objectContaining({ merchant_slug: demo.slug, balance_cents: 20000 })]);
   });
 
   it("signed payment is redeemed, balance debited and a verifiable receipt returned", async () => {
     const w = await newWalletWithBalance(20000);
     const { request, charge } = await newCharge(4500);
-    const req = verifyIssuerJws(request, jwk).payload; // what the phone reads from the QR, offline
+    const req = verifyIssuerJws(request, jwk).payload;
     const res = await redeem(charge.id, w.pay(req));
     expect(res.statusCode).toBe(200);
     expect(res.json().balance_cents).toBe(15500);
@@ -157,47 +208,34 @@ describe("path B · client offline, merchant online (prepaid balance)", () => {
     expect(rcpt.payload).toMatchObject({ cid: charge.id, amt: 4500, bal: 15500 });
   });
 
-  it("the same payment can't be redeemed twice", async () => {
-    const w = await newWalletWithBalance(20000);
-    const { request, charge } = await newCharge(4500);
-    const payment = w.pay(verifyIssuerJws(request, jwk).payload);
-    expect((await redeem(charge.id, payment)).statusCode).toBe(200);
-    const again = await redeem(charge.id, payment);
-    expect(again.statusCode).toBe(409);
-    expect(again.json().error.code).toBe("errors.charge_not_pending");
-  });
-
-  it("a reused counter is refused even on a different charge", async () => {
+  it("the same payment can't be redeemed twice; a reused counter is refused", async () => {
     const w = await newWalletWithBalance(20000);
     const c1 = await newCharge(1000);
+    const payment = w.pay(verifyIssuerJws(c1.request, jwk).payload);
+    expect((await redeem(c1.charge.id, payment)).statusCode).toBe(200);
+    expect((await redeem(c1.charge.id, payment)).json().error.code).toBe("errors.charge_not_pending");
     const c2 = await newCharge(1000);
-    expect((await redeem(c1.charge.id, w.pay(verifyIssuerJws(c1.request, jwk).payload))).statusCode).toBe(200);
-    w.counter -= 1; // tampered app replays its counter
-    const res = await redeem(c2.charge.id, w.pay(verifyIssuerJws(c2.request, jwk).payload));
-    expect(res.json().error.code).toBe("errors.counter_reused");
+    w.counter -= 1;
+    expect((await redeem(c2.charge.id, w.pay(verifyIssuerJws(c2.request, jwk).payload))).json().error.code).toBe("errors.counter_reused");
   });
 
   it("insufficient balance, wrong amount and another merchant's charge are refused", async () => {
     const w = await newWalletWithBalance(1000);
     const big = await newCharge(5000);
     expect((await redeem(big.charge.id, w.pay(verifyIssuerJws(big.request, jwk).payload))).json().error.code).toBe("errors.insufficient_balance");
-
     const c = await newCharge(500);
     const req = verifyIssuerJws(c.request, jwk).payload;
     expect((await redeem(c.charge.id, w.pay({ ...req, amt: 1 }))).json().error.code).toBe("errors.payment_mismatch");
-
-    const otherAuth = { authorization: `Bearer ${otherMerchant.apiKey}` };
-    const res = await app.inject({ method: "POST", url: `/v1/merchant/charges/${c.charge.id}/redeem`, headers: otherAuth, payload: { payment: w.pay(req) } });
-    expect(res.statusCode).toBe(404);
+    expect((await redeem(c.charge.id, w.pay(req), otherAuth)).statusCode).toBe(404);
   });
 
   it("if CoDi lands after the wallet already paid, the CoDi payment is flagged for refund", async () => {
     const w = await newWalletWithBalance(20000);
     const { request, charge } = await newCharge(4500);
-    const codi = (await app.inject({ method: "POST", url: `/p/${charge.id}/codi`, payload: {} })).json();
+    const push = (await app.inject({ method: "POST", url: `/p/${charge.id}/push`, payload: { phone: "5512345678" } })).json();
     expect((await redeem(charge.id, w.pay(verifyIssuerJws(request, jwk).payload))).statusCode).toBe(200);
-    await bankApproves(codi.pay_url);
-    const pr = (await db.query("SELECT status FROM payment_requests WHERE id = $1", [codi.payment_request_id])).rows[0];
+    await bankApproves(push.sandbox_url);
+    const pr = (await db.query("SELECT status FROM payment_requests WHERE purpose = 'charge'")).rows[0];
     expect(pr.status).toBe("needs_refund");
   });
 });

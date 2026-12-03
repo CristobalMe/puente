@@ -13,8 +13,9 @@ import { sandboxRoutes } from "./routes/sandbox.js";
 import { walletRoutes } from "./routes/wallets.js";
 import { webhookRoutes } from "./routes/webhooks.js";
 import { ChargeEvents } from "./services/events.js";
+import { startPoller } from "./services/poller.js";
 
-export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient } = {}) {
+export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient; noPoller?: boolean } = {}) {
   const app = Fastify({
     logger: cfg.ENVIRONMENT === "test" ? false : cfg.LOG_JSON ? true : { transport: undefined, level: "info" },
     genReqId: () => crypto.randomUUID(),
@@ -58,6 +59,19 @@ export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient
   await app.register(async (a) => payRoutes(a, ctx));
   await app.register(async (a) => webhookRoutes(a, ctx));
   if (ctx.pey.mode === "sandbox") await app.register(async (a) => sandboxRoutes(a, ctx));
+
+  if (ctx.pey.mode === "live") {
+    // Merchants without a real pey bank account (demo/sandbox data) can't receive live payments.
+    await db.query(
+      `UPDATE merchants SET bank_status = 'NONE', bank_error = 'Registra tu CLABE para recibir pagos'
+       WHERE bank_status = 'ACTIVE' AND (bank_account_id IS NULL OR bank_account_id LIKE 'sbx_%')`,
+    );
+  }
+
+  if (!overrides.noPoller) {
+    const stop = startPoller(ctx, (o, msg) => app.log.info(o, msg));
+    app.addHook("onClose", async () => stop());
+  }
 
   return { app, ctx };
 }

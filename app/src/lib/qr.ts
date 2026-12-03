@@ -6,7 +6,7 @@
  */
 import { decodeJws } from "./jws.ts";
 
-export type ChargeRequest = { cid: string; mid: string; mname: string; amt: number; non: string; exp: number; iat: number };
+export type ChargeRequest = { cid: string; mid: string; mname: string; amt: number; non: string; exp: number };
 export type Receipt = { cid: string; wid: string; mid: string; amt: number; bal: number; ctr: number; iat: number };
 
 export type ScannedQr =

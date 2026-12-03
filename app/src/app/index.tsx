@@ -59,7 +59,7 @@ export default function Home() {
             />
           </View>
         ) : (
-          <Button title={`${t("home.server")}: ${url}`} variant="ghost" size="sm" onPress={() => setEditing(true)} />
+          <Button title={t("home.server_edit")} variant="ghost" size="sm" onPress={() => setEditing(true)} />
         )}
       </View>
     </SafeAreaView>

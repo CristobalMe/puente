@@ -1,29 +1,55 @@
-import * as Storage from "./storage";
 import { api } from "./api";
+import * as Storage from "./storage";
 
-/** Merchant side ("Cobrar"). The device authenticates with the merchant's API key. */
-const KEY = "puente.merchant.key";
-let key: string | null = null;
+/** Merchant side ("Cobrar"). Phone + PIN sign-in; the session token stays in secure storage. */
+const KEY = "puente.merchant.session";
+let token: string | null = null;
 
-export type Merchant = { id: string; name: string; slug: string };
+export type Merchant = {
+  id: string;
+  name: string;
+  slug: string;
+  phone: string;
+  owner_name: string;
+  clabe_last4: string | null;
+  bank_status: "NONE" | "PENDING" | "PROCESSING" | "ACTIVE" | "ERROR";
+  bank_error: string | null;
+  can_charge: boolean;
+};
 export type Charge = { id: string; amount_cents: number; status: "pending" | "paid" | "expired" | "cancelled"; paid_via: "codi" | "wallet" | null; expires_at: string };
 
-const headers = () => ({ authorization: `Bearer ${key}` });
+const headers = () => ({ authorization: `Bearer ${token}` });
 
-export async function loadMerchantKey() {
-  key = key ?? (await Storage.getItem(KEY));
-  return key;
+export async function loadSession() {
+  token = token ?? (await Storage.getItem(KEY));
+  return token;
 }
 
-export async function signInMerchant(apiKey: string) {
-  key = apiKey.trim();
-  const me = await api<Merchant>("/v1/merchant/me", { headers: headers() });
-  await Storage.setItem(KEY, key);
-  return me;
+async function keep(out: { token: string; merchant: Merchant }) {
+  token = out.token;
+  await Storage.setItem(KEY, out.token);
+  return out.merchant;
 }
 
-export async function signOutMerchant() {
-  key = null;
+export async function signUp(input: {
+  business_name: string;
+  phone: string;
+  pin: string;
+  owner_name: string;
+  clabe: string;
+  entity: "PERSON" | "BUSINESS";
+  tax_id?: string;
+}) {
+  return keep(await api<{ token: string; merchant: Merchant }>("/v1/merchants/signup", { body: input }));
+}
+
+export async function signIn(phone: string, pin: string) {
+  return keep(await api<{ token: string; merchant: Merchant }>("/v1/merchants/login", { body: { phone, pin } }));
+}
+
+export async function signOut() {
+  if (token) await api("/v1/merchant/logout", { headers: headers(), body: {} }).catch(() => {});
+  token = null;
   await Storage.deleteItem(KEY);
 }
 
@@ -31,6 +57,8 @@ export const me = () => api<Merchant>("/v1/merchant/me", { headers: headers() })
 
 export const createCharge = (amountCents: number) =>
   api<{ charge: Charge; qr: string; request: string }>("/v1/merchant/charges", { headers: headers(), body: { amount_cents: amountCents } });
+
+export const codiQr = (id: string) => api<{ qr_string: string }>(`/v1/merchant/charges/${id}/codi-qr`, { headers: headers(), body: {} });
 
 export const getCharge = (id: string) => api<Charge>(`/v1/merchant/charges/${id}`, { headers: headers() });
 

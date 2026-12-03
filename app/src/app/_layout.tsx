@@ -26,6 +26,7 @@ export default function RootLayout() {
           headerTintColor: colors.ink,
           headerTitleStyle: { fontFamily: fonts.extrabold, fontSize: 18 },
           headerBackButtonDisplayMode: "minimal",
+          headerBackTitle: "Regresar",
           contentStyle: { backgroundColor: colors.background },
         }}
       >

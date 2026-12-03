@@ -30,6 +30,7 @@ font:600 18px Outfit,system-ui,sans-serif;cursor:pointer;transition:all .2s;marg
 .b-amber{background:var(--accent);color:var(--ink)}.b-green{background:var(--secondary);color:var(--ink)}.b-red{background:var(--danger-strong);color:#fff}
 .brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:22px;letter-spacing:-.02em}
 .muted{color:var(--muted-fg)}
+.input{display:block;width:100%;height:56px;border:0;border-radius:6px;background:var(--muted);padding:0 16px;font:400 20px Outfit,system-ui,sans-serif;margin-top:8px;color:var(--ink)}
 :focus-visible{outline:2px solid var(--primary-strong);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{transition-duration:0ms!important}}
 `;

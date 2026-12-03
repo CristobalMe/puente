@@ -3,6 +3,7 @@ import type { Ctx } from "../context.js";
 import { withTx, type Tx } from "../db.js";
 import { decodeJws, p256RawToKey, verifyJws } from "../crypto/jws.js";
 import { AppError, conflict, notFound } from "../errors.js";
+import { PeyError } from "../pey/types.js";
 
 export type Charge = {
   id: string;
@@ -26,28 +27,28 @@ export type ChargeRequestClaims = {
   amt: number; // cents
   non: string; // one-time nonce
   exp: number; // unix seconds
-  iat: number;
 };
 
 /** Payload of a `puente.pay` JWS, signed on the client phone. */
 export type WalletPaymentClaims = {
-  wid: string;
+  wid?: string; // optional: the wallet id already travels in the JWS header (kid)
   cid: string;
   amt: number;
   non: string;
   ctr: number;
-  iat: number;
+  iat?: number;
 };
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
 export async function createCharge(
   ctx: Ctx,
-  merchant: { id: string; name: string },
+  merchant: { id: string; name: string; bank_status?: string },
   amountCents: number,
   description?: string,
   origin = ctx.cfg.PUBLIC_API_URL,
 ) {
+  if (merchant.bank_status && merchant.bank_status !== "ACTIVE") throw conflict("errors.bank_not_active", { status: merchant.bank_status });
   const nonce = randomBytes(16).toString("base64url");
   const expiresAt = new Date(Date.now() + ctx.cfg.CHARGE_TTL_S * 1000);
   const charge = (
@@ -65,7 +66,6 @@ export async function createCharge(
     amt: charge.amount_cents,
     non: nonce,
     exp: Math.floor(expiresAt.getTime() / 1000),
-    iat: nowS(),
   };
   const request = ctx.issuer.sign("puente.req", claims);
   // One QR for both paths: the path opens the online CoDi page, the #fragment carries the signed
@@ -135,7 +135,7 @@ export async function redeemWalletPayment(ctx: Ctx, merchantId: string, chargeId
     } catch {
       throw new AppError("errors.payment_bad_signature", 400);
     }
-    if (p.wid !== wallet.id || p.cid !== chargeId) throw new AppError("errors.payment_mismatch", 400);
+    if ((p.wid !== undefined && p.wid !== wallet.id) || p.cid !== chargeId) throw new AppError("errors.payment_mismatch", 400);
 
     const charge = await lockPendingCharge(tx, chargeId, merchantId);
     if (p.non !== charge.nonce || p.amt !== charge.amount_cents) throw new AppError("errors.payment_mismatch", 400);
@@ -186,32 +186,37 @@ export async function redeemWalletPayment(ctx: Ctx, merchantId: string, chargeId
   return result;
 }
 
-/** Path A (both online): get or create the CoDi payment request for a charge. */
-export async function codiForCharge(ctx: Ctx, chargeId: string, phone?: string, origin?: string) {
-  const charge = await getCharge(ctx, chargeId);
-  const view = publicCharge(charge);
-  if (view.status !== "pending") throw conflict("errors.charge_not_pending", { status: view.status });
+type PayRequestRow = {
+  id: string;
+  merchant_id: string;
+  purpose: "charge" | "topup";
+  kind: "qr" | "push";
+  charge_id: string | null;
+  wallet_id: string | null;
+  amount_cents: number;
+  provider_ref: string;
+  status: string;
+  created_at: Date;
+};
 
-  const existing = (
-    await ctx.db.query("SELECT id, pay_url FROM payment_requests WHERE charge_id = $1 AND status = 'pending' LIMIT 1", [chargeId])
-  ).rows[0] as { id: string; pay_url: string } | undefined;
-  if (existing && !phone && (!origin || existing.pay_url.startsWith(origin))) return { payment_request_id: existing.id, pay_url: existing.pay_url };
-
-  const merchant = (await ctx.db.query("SELECT name FROM merchants WHERE id = $1", [charge.merchant_id])).rows[0] as { name: string };
-  return createPaymentRequest(ctx, {
-    merchantId: charge.merchant_id,
-    purpose: "charge",
-    chargeId,
-    amountCents: charge.amount_cents,
-    concept: merchant.name,
-    phone,
-    origin,
-  });
+async function chargeMerchant(ctx: Ctx, merchantId: string) {
+  const m = (await ctx.db.query("SELECT name, bank_account_id, bank_status FROM merchants WHERE id = $1", [merchantId])).rows[0] as {
+    name: string;
+    bank_account_id: string | null;
+    bank_status: string;
+  };
+  if (m.bank_status !== "ACTIVE") throw conflict("errors.bank_not_active", { status: m.bank_status });
+  return m;
 }
 
-export async function createPaymentRequest(
+/**
+ * Creates a CoDi request in pey and records it. `bankAccountId` routes the money straight to the
+ * merchant's CLABE (pey: "the bank account that will receive the payment").
+ */
+export async function createCodi(
   ctx: Ctx,
   i: {
+    kind: "qr" | "push";
     merchantId: string;
     purpose: "charge" | "topup";
     chargeId?: string;
@@ -222,39 +227,111 @@ export async function createPaymentRequest(
     origin?: string;
   },
 ) {
+  const m = await chargeMerchant(ctx, i.merchantId);
   const id = (await ctx.db.query("SELECT gen_random_uuid() AS id")).rows[0].id as string;
-  const pr = await ctx.pey.createPaymentRequest({ amountCents: i.amountCents, concept: i.concept, reference: id, phone: i.phone, origin: i.origin });
+  const base = {
+    amountCents: i.amountCents,
+    concept: i.concept || m.name,
+    expirationS: ctx.cfg.CHARGE_TTL_S,
+    bankAccountId: m.bank_account_id ?? undefined,
+    reference: id,
+    origin: i.origin,
+  };
+  let providerRef: string;
+  let qrString: string | null = null;
+  let sandboxUrl: string | undefined;
+  try {
+    if (i.kind === "qr") {
+      ({ providerRef, qrString } = await ctx.pey.createQr(base));
+    } else {
+      ({ providerRef, sandboxUrl } = await ctx.pey.createPush({ ...base, phone: i.phone! }));
+    }
+  } catch (err) {
+    if (err instanceof PeyError) {
+      if (err.status === 400) throw new AppError("errors.pey_rejected", 400, { detail: err.message });
+      if (err.status === 429) throw new AppError("errors.pey_busy", 429);
+      throw new AppError("errors.pey_unavailable", 502, { detail: err.message });
+    }
+    throw err;
+  }
   await ctx.db.query(
-    `INSERT INTO payment_requests (id, merchant_id, purpose, charge_id, wallet_id, amount_cents, provider_ref, pay_url)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [id, i.merchantId, i.purpose, i.chargeId ?? null, i.walletId ?? null, i.amountCents, pr.providerRef, pr.payUrl],
+    `INSERT INTO payment_requests (id, merchant_id, purpose, kind, charge_id, wallet_id, amount_cents, provider_ref, qr_string, pay_url)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [id, i.merchantId, i.purpose, i.kind, i.chargeId ?? null, i.walletId ?? null, i.amountCents, providerRef, qrString, sandboxUrl ?? null],
   );
-  return { payment_request_id: id, pay_url: pr.payUrl, provider_ref: pr.providerRef };
+  return { payment_request_id: id, qr_string: qrString, sandbox_url: sandboxUrl ?? null };
+}
+
+async function pendingCharge(ctx: Ctx, chargeId: string, merchantId?: string) {
+  const charge = await getCharge(ctx, chargeId, merchantId);
+  const view = publicCharge(charge);
+  if (view.status !== "pending") throw conflict("errors.charge_not_pending", { status: view.status });
+  return charge;
+}
+
+/** Real CoDi QR for a charge (scanned from the customer's bank app). Reused while it is pending. */
+export async function codiQrForCharge(ctx: Ctx, merchantId: string, chargeId: string, origin?: string) {
+  const charge = await pendingCharge(ctx, chargeId, merchantId);
+  const existing = (
+    await ctx.db.query("SELECT id, qr_string FROM payment_requests WHERE charge_id = $1 AND kind = 'qr' AND status = 'pending' LIMIT 1", [chargeId])
+  ).rows[0] as { id: string; qr_string: string } | undefined;
+  if (existing && (!origin || ctx.pey.mode === "live" || existing.qr_string.startsWith(origin))) {
+    return { payment_request_id: existing.id, qr_string: existing.qr_string };
+  }
+  const out = await createCodi(ctx, {
+    kind: "qr",
+    merchantId: charge.merchant_id,
+    purpose: "charge",
+    chargeId,
+    amountCents: charge.amount_cents,
+    concept: charge.description ?? "",
+    origin,
+  });
+  return { payment_request_id: out.payment_request_id, qr_string: out.qr_string! };
+}
+
+/** CoDi push to the customer's phone for a charge (pay page or the app, when the customer has data). */
+export async function pushForCharge(ctx: Ctx, chargeId: string, phone: string, origin?: string) {
+  const charge = await pendingCharge(ctx, chargeId);
+  return createCodi(ctx, {
+    kind: "push",
+    merchantId: charge.merchant_id,
+    purpose: "charge",
+    chargeId,
+    amountCents: charge.amount_cents,
+    concept: charge.description ?? "",
+    phone,
+    origin,
+  });
 }
 
 /**
- * Applies a pey event (from the webhook or the sandbox bank page). Idempotent by event id.
- * - topup paid  -> credits the wallet balance at that merchant
- * - charge paid -> marks the charge paid via CoDi; if the wallet already paid it, flags a refund
+ * Marks a CoDi request paid. Called by the webhook, the poller and the sandbox bank; idempotent
+ * (a payment_request settles once, and a pey transactionId is accepted once).
+ * - topup  -> credits the wallet balance at that merchant
+ * - charge -> marks the charge paid via CoDi; if the wallet already paid it, flags a refund
  */
-export async function applyPeyEvent(ctx: Ctx, event: { eventId: string; providerRef: string; status: string }, raw: unknown) {
+export async function settlePayment(
+  ctx: Ctx,
+  ref: { paymentRequestId?: string; providerRef?: string },
+  transactionId: string,
+  amountCents?: number,
+) {
   const out = await withTx(ctx.db, async (tx) => {
-    const fresh = await tx.query("INSERT INTO webhook_events (event_id, payload) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1", [
-      event.eventId,
-      JSON.stringify(raw ?? {}),
-    ]);
-    if (fresh.rowCount === 0) return { outcome: "duplicate" as const };
-
-    const pr = (await tx.query("SELECT * FROM payment_requests WHERE provider_ref = $1 FOR UPDATE", [event.providerRef])).rows[0] as
-      | { id: string; merchant_id: string; purpose: string; charge_id: string | null; wallet_id: string | null; amount_cents: number; status: string }
-      | undefined;
+    const pr = (
+      await tx.query<PayRequestRow>(
+        `SELECT * FROM payment_requests WHERE ${ref.paymentRequestId ? "id = $1" : "provider_ref = $1"} FOR UPDATE`,
+        [ref.paymentRequestId ?? ref.providerRef],
+      )
+    ).rows[0];
     if (!pr) return { outcome: "unknown_ref" as const };
     if (pr.status !== "pending") return { outcome: "already_settled" as const };
-
-    if (event.status !== "paid") {
-      await tx.query("UPDATE payment_requests SET status = $2, settled_at = now() WHERE id = $1", [pr.id, event.status]);
-      return { outcome: event.status as "rejected" | "expired" };
+    if (amountCents !== undefined && amountCents !== pr.amount_cents) {
+      await tx.query("UPDATE payment_requests SET status = 'needs_refund', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
+      return { outcome: "amount_mismatch" as const };
     }
+    const dupe = await tx.query("SELECT 1 FROM payment_requests WHERE transaction_id = $1", [transactionId]);
+    if (dupe.rowCount) return { outcome: "duplicate" as const };
 
     if (pr.purpose === "topup") {
       await tx.query(
@@ -266,7 +343,7 @@ export async function applyPeyEvent(ctx: Ctx, event: { eventId: string; provider
         `INSERT INTO ledger_entries (wallet_id, merchant_id, kind, amount_cents, payment_request_id) VALUES ($1, $2, 'topup', $3, $4)`,
         [pr.wallet_id, pr.merchant_id, pr.amount_cents, pr.id],
       );
-      await tx.query("UPDATE payment_requests SET status = 'paid', settled_at = now() WHERE id = $1", [pr.id]);
+      await tx.query("UPDATE payment_requests SET status = 'paid', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
       return { outcome: "topup_credited" as const };
     }
 
@@ -275,11 +352,12 @@ export async function applyPeyEvent(ctx: Ctx, event: { eventId: string; provider
       [pr.charge_id],
     );
     if (updated.rowCount === 0) {
-      // Paid twice (wallet won the race, or the charge expired). Money moved, so it must go back.
-      await tx.query("UPDATE payment_requests SET status = 'needs_refund', settled_at = now() WHERE id = $1", [pr.id]);
+      // Paid twice (wallet won the race, or the charge was cancelled). Money moved, so it must go back.
+      await tx.query("UPDATE payment_requests SET status = 'needs_refund', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
       return { outcome: "needs_refund" as const };
     }
-    await tx.query("UPDATE payment_requests SET status = 'paid', settled_at = now() WHERE id = $1", [pr.id]);
+    // Other open CoDi requests for this charge (e.g. the QR when the push won) can no longer be paid by us.
+    await tx.query("UPDATE payment_requests SET status = 'paid', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
     return { outcome: "charge_paid" as const, chargeId: pr.charge_id! };
   });
 
