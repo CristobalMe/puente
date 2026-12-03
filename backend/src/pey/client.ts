@@ -44,9 +44,9 @@ abstract class BasePey implements PeyClient {
  */
 export class SandboxPey extends BasePey {
   readonly mode = "sandbox" as const;
-  async createPaymentRequest(_input: CreatePaymentRequest): Promise<CreatedPaymentRequest> {
+  async createPaymentRequest(input: CreatePaymentRequest): Promise<CreatedPaymentRequest> {
     const ref = `sbx_${randomBytes(9).toString("base64url")}`;
-    return { providerRef: ref, payUrl: `${this.cfg.PUBLIC_API_URL}/sandbox/codi/${ref}` };
+    return { providerRef: ref, payUrl: `${input.origin ?? this.cfg.PUBLIC_API_URL}/sandbox/codi/${ref}` };
   }
 }
 

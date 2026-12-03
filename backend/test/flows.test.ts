@@ -84,6 +84,20 @@ describe("step 0 · one QR for both paths", () => {
     expect(payload).toMatchObject({ cid: charge.id, amt: 4500, mname: merchant.name });
   });
 
+  it("behind a tunnel, QR and bank links use the origin the caller came through", async () => {
+    const fwd = { ...auth, "x-forwarded-host": "abc.ngrok-free.app", "x-forwarded-proto": "https" };
+    const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: fwd, payload: { amount_cents: 100 } });
+    const { qr, charge } = res.json();
+    expect(qr.startsWith(`https://abc.ngrok-free.app/p/${charge.id}#`)).toBe(true);
+    const codi = await app.inject({
+      method: "POST",
+      url: `/p/${charge.id}/codi`,
+      headers: { "x-forwarded-host": "abc.ngrok-free.app", "x-forwarded-proto": "https" },
+      payload: {},
+    });
+    expect(codi.json().pay_url.startsWith("https://abc.ngrok-free.app/sandbox/codi/")).toBe(true);
+  });
+
   it("answers CORS preflights for the Expo web build", async () => {
     const res = await app.inject({
       method: "OPTIONS",

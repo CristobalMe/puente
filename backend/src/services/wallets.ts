@@ -58,7 +58,7 @@ export async function walletBalances(ctx: Ctx, walletId: string) {
   ).rows;
 }
 
-export async function createTopup(ctx: Ctx, walletId: string, merchantSlug: string, amountCents: number, phone?: string) {
+export async function createTopup(ctx: Ctx, walletId: string, merchantSlug: string, amountCents: number, phone?: string, origin?: string) {
   const merchant = (await ctx.db.query("SELECT id, name FROM merchants WHERE slug = $1", [merchantSlug])).rows[0] as
     | { id: string; name: string }
     | undefined;
@@ -70,5 +70,6 @@ export async function createTopup(ctx: Ctx, walletId: string, merchantSlug: stri
     amountCents,
     concept: `Saldo ${merchant.name}`,
     phone,
+    origin,
   });
 }

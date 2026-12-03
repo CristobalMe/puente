@@ -7,6 +7,7 @@ export type CreatePaymentRequest = {
   concept: string;        // texto que el cliente ve en la app de su banco
   reference: string;      // nuestro id (payment_requests.id) para conciliar
   phone?: string;         // si viene, CoDi push al celular; si no, enlace/QR
+  origin?: string;        // origen público para enlaces propios (sandbox)
 };
 
 export type CreatedPaymentRequest = {

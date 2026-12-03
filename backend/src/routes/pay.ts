@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
+import { requestOrigin } from "../origin.js";
 import { codiForCharge, getCharge, publicCharge } from "../services/charges.js";
 import { esc, mxn, page } from "./html.js";
 
@@ -54,7 +55,7 @@ setInterval(async()=>{const r=await fetch('/p/'+id+'/status');if(r.ok)show((awai
   app.post("/p/:id/codi", async (req) => {
     const { id } = idParams.parse(req.params);
     const body = z.object({ phone: z.string().regex(/^\+?\d{10,13}$/).optional() }).parse(req.body ?? {});
-    const out = await codiForCharge(ctx, id, body.phone);
+    const out = await codiForCharge(ctx, id, body.phone, requestOrigin(req, ctx.cfg));
     return { payment_request_id: out.payment_request_id, pay_url: out.pay_url };
   });
 

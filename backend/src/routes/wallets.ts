@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
+import { requestOrigin } from "../origin.js";
 import { authenticateWallet, createTopup, registerWallet, walletBalances } from "../services/wallets.js";
 
 const phone = z.string().regex(/^\+?\d{10,13}$/).optional();
@@ -25,7 +26,7 @@ export async function walletRoutes(app: FastifyInstance, ctx: Ctx) {
       .object({ merchant_slug: z.string().min(1), amount_cents: z.number().int().min(1000).max(200_000), phone })
       .parse(req.body);
     reply.status(201);
-    return createTopup(ctx, wid, body.merchant_slug, body.amount_cents, body.phone);
+    return createTopup(ctx, wid, body.merchant_slug, body.amount_cents, body.phone, requestOrigin(req, ctx.cfg));
   });
 
   // Public directory so the app can pick where to top up (demo convenience).

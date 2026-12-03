@@ -1,4 +1,5 @@
 import Constants from "expo-constants";
+import { Platform } from "react-native";
 import * as Storage from "./storage";
 
 /**
@@ -10,6 +11,12 @@ let cached: string | null = null;
 
 export async function apiUrl() {
   if (cached) return cached;
+  // Web: `?api=https://...` (e.g. a shared ngrok link) sets the server once and is remembered.
+  const fromQuery = Platform.OS === "web" ? new URLSearchParams(globalThis.location?.search ?? "").get("api") : null;
+  if (fromQuery && /^https?:\/\/[\w.:-]+\/?$/.test(fromQuery)) {
+    await setApiUrl(fromQuery);
+    return cached!;
+  }
   cached = (await Storage.getItem(API_KEY)) ?? ((Constants.expoConfig?.extra?.apiUrl as string) || "http://localhost:8000");
   return cached;
 }
@@ -35,7 +42,12 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   try {
     res = await fetch(`${await apiUrl()}${path}`, {
       method: init.method ?? (init.body ? "POST" : "GET"),
-      headers: { ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers },
+      headers: {
+        ...(init.body ? { "content-type": "application/json" } : {}),
+        // ngrok's free tier shows an HTML warning page to browsers unless this header is present.
+        "ngrok-skip-browser-warning": "1",
+        ...init.headers,
+      },
       body: init.body ? JSON.stringify(init.body) : undefined,
     });
   } catch {

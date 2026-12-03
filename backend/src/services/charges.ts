@@ -41,7 +41,13 @@ export type WalletPaymentClaims = {
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
-export async function createCharge(ctx: Ctx, merchant: { id: string; name: string }, amountCents: number, description?: string) {
+export async function createCharge(
+  ctx: Ctx,
+  merchant: { id: string; name: string },
+  amountCents: number,
+  description?: string,
+  origin = ctx.cfg.PUBLIC_API_URL,
+) {
   const nonce = randomBytes(16).toString("base64url");
   const expiresAt = new Date(Date.now() + ctx.cfg.CHARGE_TTL_S * 1000);
   const charge = (
@@ -64,7 +70,7 @@ export async function createCharge(ctx: Ctx, merchant: { id: string; name: strin
   const request = ctx.issuer.sign("puente.req", claims);
   // One QR for both paths: the path opens the online CoDi page, the #fragment carries the signed
   // request for the app. Browsers never send the fragment to the server.
-  const qr = `${ctx.cfg.PUBLIC_API_URL}/p/${charge.id}#${request}`;
+  const qr = `${origin}/p/${charge.id}#${request}`;
   return { charge: publicCharge(charge), request, qr };
 }
 
@@ -181,7 +187,7 @@ export async function redeemWalletPayment(ctx: Ctx, merchantId: string, chargeId
 }
 
 /** Path A (both online): get or create the CoDi payment request for a charge. */
-export async function codiForCharge(ctx: Ctx, chargeId: string, phone?: string) {
+export async function codiForCharge(ctx: Ctx, chargeId: string, phone?: string, origin?: string) {
   const charge = await getCharge(ctx, chargeId);
   const view = publicCharge(charge);
   if (view.status !== "pending") throw conflict("errors.charge_not_pending", { status: view.status });
@@ -189,7 +195,7 @@ export async function codiForCharge(ctx: Ctx, chargeId: string, phone?: string) 
   const existing = (
     await ctx.db.query("SELECT id, pay_url FROM payment_requests WHERE charge_id = $1 AND status = 'pending' LIMIT 1", [chargeId])
   ).rows[0] as { id: string; pay_url: string } | undefined;
-  if (existing && !phone) return { payment_request_id: existing.id, pay_url: existing.pay_url };
+  if (existing && !phone && (!origin || existing.pay_url.startsWith(origin))) return { payment_request_id: existing.id, pay_url: existing.pay_url };
 
   const merchant = (await ctx.db.query("SELECT name FROM merchants WHERE id = $1", [charge.merchant_id])).rows[0] as { name: string };
   return createPaymentRequest(ctx, {
@@ -199,15 +205,25 @@ export async function codiForCharge(ctx: Ctx, chargeId: string, phone?: string) 
     amountCents: charge.amount_cents,
     concept: merchant.name,
     phone,
+    origin,
   });
 }
 
 export async function createPaymentRequest(
   ctx: Ctx,
-  i: { merchantId: string; purpose: "charge" | "topup"; chargeId?: string; walletId?: string; amountCents: number; concept: string; phone?: string },
+  i: {
+    merchantId: string;
+    purpose: "charge" | "topup";
+    chargeId?: string;
+    walletId?: string;
+    amountCents: number;
+    concept: string;
+    phone?: string;
+    origin?: string;
+  },
 ) {
   const id = (await ctx.db.query("SELECT gen_random_uuid() AS id")).rows[0].id as string;
-  const pr = await ctx.pey.createPaymentRequest({ amountCents: i.amountCents, concept: i.concept, reference: id, phone: i.phone });
+  const pr = await ctx.pey.createPaymentRequest({ amountCents: i.amountCents, concept: i.concept, reference: id, phone: i.phone, origin: i.origin });
   await ctx.db.query(
     `INSERT INTO payment_requests (id, merchant_id, purpose, charge_id, wallet_id, amount_cents, provider_ref, pay_url)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,

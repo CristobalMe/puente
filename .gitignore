@@ -29,3 +29,4 @@ pgdata/
 .DS_Store
 .idea/
 .vscode/
+.ngrok-link.txt

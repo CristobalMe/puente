@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
+import { requestOrigin } from "../origin.js";
 import { sha256hex } from "../crypto/jws.js";
 import { unauthorized } from "../errors.js";
 import { createCharge, getCharge, publicCharge, redeemWalletPayment } from "../services/charges.js";
@@ -32,7 +33,7 @@ export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
       .object({ amount_cents: z.number().int().positive().max(1_000_000), description: z.string().max(80).optional() })
       .parse(req.body);
     reply.status(201);
-    return createCharge(ctx, m, body.amount_cents, body.description);
+    return createCharge(ctx, m, body.amount_cents, body.description, requestOrigin(req, ctx.cfg));
   });
 
   app.get("/v1/merchant/charges/:id", async (req) => {
