@@ -17,4 +17,5 @@ echo "  API para el celular: ${PUENTE_API_URL}"
 echo "  Escanea el QR de abajo con un development build (o Expo Go en Android)."
 echo ""
 
-npx expo start --lan
+# 8082: 8081 is often taken by another Metro server, and the Y/n prompt would block a double-click run.
+npx expo start --lan --port "${EXPO_PORT:-8082}"
