@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { Ctx } from "../context.js";
 import { requestOrigin } from "../origin.js";
 import { codiQrForCharge, createCharge, getCharge, publicCharge, redeemWalletPayment } from "../services/charges.js";
+import { merchantActivity } from "../services/activity.js";
+import { acceptTopup, merchantTopupInbox, rejectTopup } from "../services/topups.js";
 import { login, logout, merchantFromRequest, publicMerchant, refreshBankStatus, signup } from "../services/merchants.js";
 
 const idParams = z.object({ id: z.uuid() });
@@ -94,5 +96,29 @@ export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
     const { id } = idParams.parse(req.params);
     const body = z.object({ payment: z.string().min(20).max(4096) }).parse(req.body);
     return redeemWalletPayment(ctx, m.id, id, body.payment);
+  });
+
+  // History: paid/open charges and decided top-ups, plus today's totals.
+  app.get("/v1/merchant/activity", async (req) => {
+    const m = await merchantFromRequest(ctx, req);
+    return merchantActivity(ctx, m.id);
+  });
+
+  // Top-up requests waiting for this merchant's OK.
+  app.get("/v1/merchant/topups", async (req) => {
+    const m = await merchantFromRequest(ctx, req);
+    return { requests: await merchantTopupInbox(ctx, m.id) };
+  });
+
+  app.post("/v1/merchant/topups/:id/accept", async (req) => {
+    const m = await refreshBankStatus(ctx, await merchantFromRequest(ctx, req));
+    const { id } = idParams.parse(req.params);
+    return acceptTopup(ctx, m.id, id, requestOrigin(req, ctx.cfg));
+  });
+
+  app.post("/v1/merchant/topups/:id/reject", async (req) => {
+    const m = await merchantFromRequest(ctx, req);
+    const { id } = idParams.parse(req.params);
+    return rejectTopup(ctx, m.id, id);
   });
 }

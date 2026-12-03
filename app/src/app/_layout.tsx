@@ -7,11 +7,14 @@ import {
 } from "@expo-google-fonts/outfit";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { useEffect } from "react";
 import { View } from "react-native";
+import { preloadFeedback } from "@/lib/feedback";
 import { colors, fonts } from "@/theme";
 
 export default function RootLayout() {
   const [loaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold, Outfit_700Bold, Outfit_800ExtraBold });
+  useEffect(preloadFeedback, []);
   if (!loaded) return <View style={{ flex: 1, backgroundColor: colors.background }} />;
 
   return (

@@ -291,13 +291,14 @@ export async function codiQrForCharge(ctx: Ctx, merchantId: string, chargeId: st
 }
 
 /** CoDi push to the customer's phone for a charge (pay page or the app, when the customer has data). */
-export async function pushForCharge(ctx: Ctx, chargeId: string, phone: string, origin?: string) {
+export async function pushForCharge(ctx: Ctx, chargeId: string, phone: string, origin?: string, walletId?: string) {
   const charge = await pendingCharge(ctx, chargeId);
   return createCodi(ctx, {
     kind: "push",
     merchantId: charge.merchant_id,
     purpose: "charge",
     chargeId,
+    walletId,
     amountCents: charge.amount_cents,
     concept: charge.description ?? "",
     phone,
@@ -344,6 +345,7 @@ export async function settlePayment(
         [pr.wallet_id, pr.merchant_id, pr.amount_cents, pr.id],
       );
       await tx.query("UPDATE payment_requests SET status = 'paid', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
+      await tx.query("UPDATE topup_requests SET status = 'paid', paid_at = now() WHERE payment_request_id = $1", [pr.id]);
       return { outcome: "topup_credited" as const };
     }
 

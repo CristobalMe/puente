@@ -2,6 +2,7 @@ import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "ex
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { t } from "@/i18n/messages";
+import { feedback } from "@/lib/feedback";
 import { colors, radius, space } from "@/theme";
 import { Body, Button, Card, Row } from "./ui";
 
@@ -31,6 +32,7 @@ export function Scanner({ onScan }: { onScan: (data: string) => void }) {
   const handle = (r: BarcodeScanningResult) => {
     if (fired.current) return;
     fired.current = true;
+    feedback.scan();
     onScan(r.data);
   };
   const refocus = () => {
@@ -40,7 +42,7 @@ export function Scanner({ onScan }: { onScan: (data: string) => void }) {
 
   return (
     <View style={{ gap: space.sm }}>
-      <Pressable onPress={refocus} style={styles.frame} accessibilityLabel={t("scan.hint")}>
+      <Pressable onPress={refocus} style={styles.frame} accessibilityLabel={t("scan.title")}>
         <CameraView
           style={StyleSheet.absoluteFill}
           facing="back"
@@ -52,7 +54,6 @@ export function Scanner({ onScan }: { onScan: (data: string) => void }) {
         />
         <View pointerEvents="none" style={styles.reticle} />
       </Pressable>
-      <Body muted>{t("scan.hint")}</Body>
       <Row>
         <Button
           title={`${t("scan.zoom")} ${["1×", "1.5×", "2×"][zoom]}`}

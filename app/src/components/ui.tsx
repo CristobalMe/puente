@@ -1,11 +1,13 @@
 /**
  * Design-system primitives (same vocabulary as ROSS src/components/ui): Button, Card, Eyebrow, Badge, Field, Screen.
- * Flat: solid fills, no shadows/elevation, hard focus/press states.
+ * Flat: solid fills, no shadows/elevation. Press feedback starts on touch-down and springs back (motion.tsx).
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Animated,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -18,7 +20,9 @@ import {
   type ViewStyle,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { feedback } from "@/lib/feedback";
 import { colors, fonts, motion, radius, space, type } from "@/theme";
+import { usePressScale } from "./motion";
 
 // ---------- Button ----------
 type ButtonVariant = "primary" | "secondary" | "success" | "accent" | "dark" | "danger" | "outline" | "ghost";
@@ -42,44 +46,57 @@ export type ButtonProps = Omit<PressableProps, "style" | "children"> & {
   size?: ButtonSize;
   loading?: boolean;
   icon?: ReactNode;
+  /** Haptic on touch-down: "tap" for keys and toggles, "press" for committing actions. */
+  haptic?: "tap" | "press";
   style?: StyleProp<ViewStyle>;
 };
 
-export function Button({ title, variant = "primary", size = "md", loading, disabled, icon, style, ...rest }: ButtonProps) {
+export function Button({ title, variant = "primary", size = "md", loading, disabled, icon, haptic, style, onPressIn, onPressOut, ...rest }: ButtonProps) {
   const f = buttonFill[variant];
+  const press = usePressScale(variant === "ghost" ? 1 : motion.pressScale);
+  const off = disabled || loading;
   return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled || loading}
-      style={({ pressed }) => [
-        styles.button,
-        {
-          height: buttonHeight[size],
-          paddingHorizontal: size === "sm" ? space.lg : space.xl,
-          backgroundColor: pressed ? f.pressed : f.bg,
-          borderWidth: f.border ? 4 : 0,
-          borderColor: f.border,
-          opacity: disabled ? 0.5 : 1,
-          transform: [{ scale: pressed && variant !== "ghost" ? motion.pressScale : 1 }],
-        },
-        style,
-      ]}
-      {...rest}
-    >
-      {({ pressed }) => (
-        <>
-          {loading ? <ActivityIndicator color={f.fg} /> : icon}
-          <Text
-            style={[
-              styles.buttonText,
-              { color: variant === "outline" && pressed ? colors.white : f.fg, fontSize: size === "lg" ? 18 : size === "sm" ? 14 : 16 },
-            ]}
-          >
-            {title}
-          </Text>
-        </>
-      )}
-    </Pressable>
+    <Animated.View style={[{ transform: [{ scale: press.scale }], opacity: disabled ? 0.45 : 1 }, style]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !!off, busy: !!loading }}
+        disabled={off}
+        onPressIn={(e) => {
+          press.onPressIn();
+          if (haptic) feedback[haptic]();
+          onPressIn?.(e);
+        }}
+        onPressOut={(e) => {
+          press.onPressOut();
+          onPressOut?.(e);
+        }}
+        style={({ pressed }) => [
+          styles.button,
+          {
+            height: buttonHeight[size],
+            paddingHorizontal: size === "sm" ? space.lg : space.xl,
+            backgroundColor: pressed ? f.pressed : f.bg,
+            borderWidth: f.border ? 4 : 0,
+            borderColor: f.border,
+          },
+        ]}
+        {...rest}
+      >
+        {({ pressed }) => (
+          <>
+            {loading ? <ActivityIndicator color={f.fg} /> : icon}
+            <Text
+              style={[
+                styles.buttonText,
+                { color: variant === "outline" && pressed ? colors.white : f.fg, fontSize: size === "lg" ? 18 : size === "sm" ? 14 : 16 },
+              ]}
+            >
+              {title}
+            </Text>
+          </>
+        )}
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -118,9 +135,14 @@ export function Card({
   const padding = pad === "sm" ? space.lg : pad === "lg" ? space.xxl : space.xl;
   const base = [styles.card, { backgroundColor: tintBg[tint].bg, padding }, style];
   if (!onPress) return <View style={base}>{children}</View>;
+  return <PressCard style={base} onPress={onPress}>{children}</PressCard>;
+}
+
+function PressCard({ style, onPress, children }: { style: StyleProp<ViewStyle>; onPress: () => void; children: ReactNode }) {
+  const press = usePressScale(0.98);
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [base, { transform: [{ scale: pressed ? 0.98 : 1 }] }]}>
-      {children}
+    <Pressable accessibilityRole="button" onPress={onPress} onPressIn={press.onPressIn} onPressOut={press.onPressOut}>
+      <Animated.View style={[style, { transform: [{ scale: press.scale }] }]}>{children}</Animated.View>
     </Pressable>
   );
 }
@@ -168,11 +190,26 @@ export function Field({ label, style, ...props }: TextInputProps & { label: stri
 }
 
 // ---------- Screen ----------
-export function Screen({ children, scroll = true }: { children: ReactNode; scroll?: boolean }) {
+export function Screen({ children, scroll = true, onRefresh }: { children: ReactNode; scroll?: boolean; onRefresh?: () => Promise<unknown> }) {
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = onRefresh
+    ? async () => {
+        setRefreshing(true);
+        try {
+          await onRefresh();
+        } finally {
+          setRefreshing(false);
+        }
+      }
+    : undefined;
   return (
     <SafeAreaView edges={["bottom", "left", "right"]} style={styles.screen}>
       {scroll ? (
-        <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.screenContent}>
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={styles.screenContent}
+          refreshControl={refresh ? <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primaryStrong} /> : undefined}
+        >
           {children}
         </ScrollView>
       ) : (

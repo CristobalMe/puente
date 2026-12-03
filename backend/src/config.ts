@@ -12,6 +12,7 @@ const schema = z.object({
   // Vigencia de cada cobro (segundos). pey pide al menos 360 s para QR y push CoDi.
   CHARGE_TTL_S: z.coerce.number().min(60).default(600),
   // Ventana aceptada para el header X-Wallet-Auth (segundos).
+  TOPUP_APPROVAL_TTL_S: z.coerce.number().min(60).default(900),
   WALLET_AUTH_MAX_AGE_S: z.coerce.number().default(300),
   // Cada cuánto se consulta a pey el estado de los cobros pendientes (respaldo si el webhook no llega). 0 = apagado.
   PEY_POLL_INTERVAL_S: z.coerce.number().min(0).default(5),

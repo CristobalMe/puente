@@ -72,16 +72,28 @@ async function newWallet(phone = "5512345678") {
   return w;
 }
 
-async function newWalletWithBalance(cents: number) {
-  const w = await newWallet();
-  const topup = await app.inject({
+async function requestTopup(w: WalletSim, cents: number, slug = demo.slug) {
+  const res = await app.inject({
     method: "POST",
     url: "/v1/wallets/me/topups",
     headers: { "x-wallet-auth": w.auth() },
-    payload: { merchant_slug: demo.slug, amount_cents: cents },
+    payload: { merchant_slug: slug, amount_cents: cents },
   });
-  expect(topup.statusCode).toBe(201);
-  await bankApproves(topup.json().sandbox_url);
+  expect(res.statusCode).toBe(201);
+  return res.json() as { id: string; status: string };
+}
+
+const topupStatus = async (w: WalletSim, id: string) =>
+  (await app.inject({ url: `/v1/wallets/me/topups/${id}`, headers: { "x-wallet-auth": w.auth() } })).json() as {
+    status: string;
+    sandbox_url: string | null;
+  };
+
+async function newWalletWithBalance(cents: number) {
+  const w = await newWallet();
+  const t = await requestTopup(w, cents);
+  expect((await app.inject({ method: "POST", url: `/v1/merchant/topups/${t.id}/accept`, headers: auth })).statusCode).toBe(200);
+  await bankApproves((await topupStatus(w, t.id)).sandbox_url!);
   return w;
 }
 
@@ -186,6 +198,70 @@ describe("path A · both online (CoDi)", () => {
     const good = { ...headers, "webhook-signature": signStandardWebhook(SECRET, "msg_1", ts, body) };
     expect((await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers: good, payload: body })).json().outcome).toBe("charge_paid");
     expect((await app.inject({ method: "POST", url: "/v1/webhooks/pey", headers: good, payload: body })).json().outcome).toBe("already_settled");
+  });
+});
+
+describe("top-ups need the merchant's OK", () => {
+  it("nothing is charged until the merchant accepts; then the push goes out and the balance lands", async () => {
+    const w = await newWallet();
+    const t = await requestTopup(w, 15000);
+    expect(t.status).toBe("awaiting_merchant");
+    expect((await db.query("SELECT 1 FROM payment_requests")).rowCount).toBe(0);
+
+    const inbox = (await app.inject({ url: "/v1/merchant/topups", headers: auth })).json().requests;
+    expect(inbox).toEqual([expect.objectContaining({ id: t.id, amount_cents: 15000, phone: "··· 5678" })]);
+    expect((await app.inject({ url: "/v1/merchant/topups", headers: otherAuth })).json().requests).toEqual([]);
+    expect((await app.inject({ method: "POST", url: `/v1/merchant/topups/${t.id}/accept`, headers: otherAuth })).statusCode).toBe(404);
+
+    expect((await app.inject({ method: "POST", url: `/v1/merchant/topups/${t.id}/accept`, headers: auth })).statusCode).toBe(200);
+    const accepted = await topupStatus(w, t.id);
+    expect(accepted.status).toBe("approved");
+    await bankApproves(accepted.sandbox_url!);
+    expect((await topupStatus(w, t.id)).status).toBe("paid");
+    const bal = (await app.inject({ url: "/v1/wallets/me/balances", headers: { "x-wallet-auth": w.auth() } })).json().balances;
+    expect(bal).toEqual([expect.objectContaining({ balance_cents: 15000 })]);
+  });
+
+  it("the merchant can reject, the customer can cancel, and a decided request can't be decided again", async () => {
+    const w = await newWallet();
+    const t1 = await requestTopup(w, 5000);
+    expect((await app.inject({ method: "POST", url: `/v1/merchant/topups/${t1.id}/reject`, headers: auth })).statusCode).toBe(200);
+    expect((await topupStatus(w, t1.id)).status).toBe("rejected");
+    const again = await app.inject({ method: "POST", url: `/v1/merchant/topups/${t1.id}/accept`, headers: auth });
+    expect(again.json().error.code).toBe("errors.topup_not_pending");
+
+    const t2 = await requestTopup(w, 5000);
+    const cancel = await app.inject({ method: "POST", url: `/v1/wallets/me/topups/${t2.id}/cancel`, headers: { "x-wallet-auth": w.auth() } });
+    expect(cancel.statusCode).toBe(200);
+    expect((await app.inject({ url: "/v1/merchant/topups", headers: auth })).json().requests).toEqual([]);
+    expect((await db.query("SELECT 1 FROM payment_requests")).rowCount).toBe(0);
+  });
+});
+
+describe("history for both sides", () => {
+  it("merchant sees charges and top-ups with today's total; the customer sees payments and top-ups", async () => {
+    const w = await newWalletWithBalance(20000);
+    const { request, charge } = await newCharge(4500);
+    expect((await redeem(charge.id, w.pay(verifyIssuerJws(request, jwk).payload))).statusCode).toBe(200);
+    const viaBank = await newCharge(3000);
+    const push = await app.inject({ method: "POST", url: `/v1/wallets/me/charges/${viaBank.charge.id}/push`, headers: { "x-wallet-auth": w.auth() } });
+    await bankApproves(push.json().sandbox_url);
+
+    const m = (await app.inject({ url: "/v1/merchant/activity", headers: auth })).json();
+    expect(m.today).toEqual({ sales_cents: 7500, count: 2, topups_cents: 20000 });
+    expect(m.items.map((i: { type: string; amount_cents: number; via: string }) => [i.type, i.amount_cents, i.via])).toEqual([
+      ["charge", 3000, "codi"],
+      ["charge", 4500, "wallet"],
+      ["topup", 20000, "codi"],
+    ]);
+    expect((await app.inject({ url: "/v1/merchant/activity", headers: otherAuth })).json().items).toEqual([]);
+
+    const c = (await app.inject({ url: "/v1/wallets/me/activity", headers: { "x-wallet-auth": w.auth() } })).json();
+    expect(c.items.map((i: { type: string; amount_cents: number; who: string }) => [i.type, i.amount_cents, i.who])).toEqual([
+      ["payment", 3000, demo.name],
+      ["payment", 4500, demo.name],
+      ["topup", 20000, demo.name],
+    ]);
   });
 });
 

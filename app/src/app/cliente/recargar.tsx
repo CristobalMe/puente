@@ -1,30 +1,35 @@
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
+import { View } from "react-native";
+import { Appear, Pulse, Segmented, SuccessMark } from "@/components/motion";
 import { Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { api } from "@/lib/api";
+import { feedback } from "@/lib/feedback";
 import { openExternal } from "@/lib/open";
 import { mxn } from "@/lib/qr.ts";
-import { createTopup, syncBalances } from "@/lib/wallet";
-import { colors } from "@/theme";
+import { cancelTopup, requestTopup, topupStatus, type Topup } from "@/lib/wallet";
+import { colors, space } from "@/theme";
 
-const AMOUNTS = [5000, 10000, 20000];
+const AMOUNTS = ["5000", "10000", "20000"] as const;
+type MerchantOpt = { id: string; slug: string; name: string };
 
-/** Top-up = CoDi push to the customer's phone, paid to that merchant; the balance is usable only there. */
-export default function Topup() {
+/**
+ * Ask a merchant for a top-up -> the merchant accepts in their app -> CoDi push to this phone ->
+ * approve in the bank app -> balance at that merchant. The merchant always agrees to what it owes.
+ */
+export default function TopupScreen() {
   const router = useRouter();
-  const [merchants, setMerchants] = useState<{ id: string; slug: string; name: string }[] | null>(null);
+  const [merchants, setMerchants] = useState<MerchantOpt[] | null>(null);
   const [slug, setSlug] = useState<string | null>(null);
-  const [amount, setAmount] = useState(AMOUNTS[1]!);
-  const [waiting, setWaiting] = useState(false);
-  const [done, setDone] = useState(false);
-  const [sandboxUrl, setSandboxUrl] = useState<string | null>(null);
+  const [amount, setAmount] = useState<(typeof AMOUNTS)[number]>("10000");
+  const [topup, setTopup] = useState<Topup | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const before = useRef(0);
+  const last = useRef<Topup["status"] | null>(null);
 
   useEffect(() => {
-    api<{ merchants: { id: string; slug: string; name: string }[] }>("/v1/merchants")
+    api<{ merchants: MerchantOpt[] }>("/v1/merchants")
       .then((r) => {
         setMerchants(r.merchants);
         setSlug(r.merchants[0]?.slug ?? null);
@@ -32,50 +37,96 @@ export default function Topup() {
       .catch((e) => setError(errorText(e)));
   }, []);
 
-  // Poll the balance at that merchant until the top-up lands.
+  // Follow the request: merchant decides, then the bank.
   useEffect(() => {
-    if (!waiting) return;
-    const m = merchants?.find((x) => x.slug === slug);
+    if (!topup || !["awaiting_merchant", "approved"].includes(topup.status)) return;
     const timer = setInterval(async () => {
       try {
-        const bal = (await syncBalances()).find((b) => b.merchant_id === m?.id)?.balance_cents ?? 0;
-        if (bal > before.current) {
-          setWaiting(false);
-          setDone(true);
+        const next = await topupStatus(topup.id);
+        if (next.status !== last.current) {
+          last.current = next.status;
+          if (next.status === "paid") feedback.success();
+          else if (next.status === "approved") feedback.notify();
+          else if (next.status === "rejected" || next.status === "expired") feedback.error();
         }
+        setTopup(next);
       } catch {
         /* keep polling */
       }
-    }, 2500);
+    }, 2000);
     return () => clearInterval(timer);
-  }, [waiting, merchants, slug]);
+  }, [topup]);
 
-  async function go() {
+  async function ask() {
     if (!slug) return;
     setBusy(true);
     setError(null);
     try {
-      const m = merchants?.find((x) => x.slug === slug);
-      before.current = (await syncBalances()).find((b) => b.merchant_id === m?.id)?.balance_cents ?? 0;
-      const out = await createTopup(slug, amount);
-      setSandboxUrl(out.sandbox_url);
-      setWaiting(true);
+      const out = await requestTopup(slug, Number(amount));
+      last.current = out.status;
+      setTopup(out);
     } catch (e) {
+      feedback.error();
       setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
 
-  if (done) {
+  async function cancel() {
+    if (!topup) return;
+    await cancelTopup(topup.id).catch(() => {});
+    setTopup(null);
+  }
+
+  const m = topup?.merchant_name ?? "";
+
+  if (topup?.status === "paid") {
     return (
       <Screen>
         <Stack.Screen options={{ title: t("topup.title") }} />
-        <Card tint="emerald" pad="lg">
-          <Eyebrow color={colors.ink}>{t("topup.done")}</Eyebrow>
-          <Title level="display">{mxn(amount)}</Title>
-        </Card>
+        <Appear scale={0.96}>
+          <Card tint="green" pad="lg" style={{ alignItems: "center", gap: space.md }}>
+            <SuccessMark />
+            <Title level="display">{mxn(topup.amount_cents)}</Title>
+            <Body>
+              {t("topup.done")} · {m}
+            </Body>
+          </Card>
+        </Appear>
         <Button title={t("common.continue")} size="lg" onPress={() => router.replace("/cliente")} />
+      </Screen>
+    );
+  }
+
+  if (topup) {
+    const waiting = topup.status === "awaiting_merchant" || topup.status === "approved";
+    return (
+      <Screen>
+        <Stack.Screen options={{ title: t("topup.title") }} />
+        <Appear key={topup.status}>
+          <Card tint={waiting ? (topup.status === "approved" ? "amber" : "blue") : "red"} pad="lg">
+            <Eyebrow color={colors.ink}>{m}</Eyebrow>
+            <Title level="display">{mxn(topup.amount_cents)}</Title>
+            <Row>
+              {waiting && <Pulse color={topup.status === "approved" ? colors.accentStrong : colors.primaryStrong} />}
+              <Body style={{ flex: 1 }}>
+                {topup.status === "awaiting_merchant"
+                  ? t("topup.awaiting", { m })
+                  : topup.status === "approved"
+                    ? t("topup.approved")
+                    : topup.status === "rejected"
+                      ? t("topup.rejected", { m })
+                      : t("topup.expired")}
+              </Body>
+            </Row>
+          </Card>
+        </Appear>
+        {topup.status === "approved" && topup.sandbox_url && (
+          <Button title={t("pay.open_sandbox")} variant="secondary" onPress={() => openExternal(topup.sandbox_url!)} />
+        )}
+        {topup.status === "awaiting_merchant" && <Button title={t("topup.cancel")} variant="ghost" onPress={cancel} />}
+        {!waiting && <Button title={t("topup.again")} size="lg" onPress={() => setTopup(null)} />}
       </Screen>
     );
   }
@@ -91,27 +142,26 @@ export default function Topup() {
       {!!merchants?.length && (
         <>
           <Eyebrow>{t("topup.where")}</Eyebrow>
-          {merchants.map((m) => (
-            <Card key={m.slug} tint={m.slug === slug ? "primary" : "gray"} pad="sm" onPress={() => !waiting && setSlug(m.slug)}>
-              <Body color={m.slug === slug ? colors.white : colors.foreground}>{m.name}</Body>
-            </Card>
-          ))}
-          <Eyebrow>{t("topup.amount")}</Eyebrow>
-          <Row>
-            {AMOUNTS.map((a) => (
-              <Button key={a} title={mxn(a)} size="sm" variant={a === amount ? "dark" : "secondary"} onPress={() => !waiting && setAmount(a)} style={{ flex: 1 }} />
+          <View style={{ gap: space.sm }}>
+            {merchants.map((x, i) => (
+              <Appear key={x.slug} delay={i * 40}>
+                <Card
+                  tint={x.slug === slug ? "primary" : "gray"}
+                  pad="sm"
+                  onPress={() => {
+                    if (x.slug !== slug) feedback.tap();
+                    setSlug(x.slug);
+                  }}
+                >
+                  <Body color={x.slug === slug ? colors.white : colors.foreground}>{x.name}</Body>
+                </Card>
+              </Appear>
             ))}
-          </Row>
-          <Body muted>{t("topup.hint")}</Body>
-          {!waiting && <Button title={t("topup.go")} size="lg" onPress={go} loading={busy} disabled={!slug} />}
+          </View>
+          <Eyebrow>{t("topup.amount")}</Eyebrow>
+          <Segmented options={AMOUNTS.map((a) => ({ value: a, label: mxn(Number(a)) }))} value={amount} onChange={setAmount} />
+          <Button title={t("topup.go")} size="lg" haptic="press" onPress={ask} loading={busy} disabled={!slug} />
         </>
-      )}
-      {waiting && (
-        <Card tint="amber">
-          <Eyebrow>{t("pay.check_bank")}</Eyebrow>
-          <Body>{t("topup.waiting")}</Body>
-          {sandboxUrl && <Button title={t("pay.open_sandbox")} variant="secondary" onPress={() => openExternal(sandboxUrl)} />}
-        </Card>
       )}
       {error && (
         <Card tint="red">

@@ -1,7 +1,6 @@
 import type { Ctx } from "../context.js";
 import { decodeJws, p256RawToKey, verifyJws } from "../crypto/jws.js";
-import { AppError, notFound, unauthorized } from "../errors.js";
-import { createCodi } from "./charges.js";
+import { AppError, unauthorized } from "../errors.js";
 import { normalizePhone } from "./merchants.js";
 
 export async function registerWallet(ctx: Ctx, publicKey: string, phone?: string, name?: string) {
@@ -65,24 +64,4 @@ export async function walletPhone(ctx: Ctx, walletId: string) {
 
 export async function updateWalletPhone(ctx: Ctx, walletId: string, phone: string) {
   await ctx.db.query("UPDATE wallets SET phone = $2 WHERE id = $1", [walletId, normalizePhone(phone)]);
-}
-
-/** Top-up = CoDi push to the customer's own phone, paid to the merchant's CLABE (closed-loop balance). */
-export async function createTopup(ctx: Ctx, walletId: string, merchantSlug: string, amountCents: number, phone?: string, origin?: string) {
-  const merchant = (await ctx.db.query("SELECT id, name FROM merchants WHERE slug = $1", [merchantSlug])).rows[0] as
-    | { id: string; name: string }
-    | undefined;
-  if (!merchant) throw notFound("merchant");
-  const to = phone ? normalizePhone(phone) : await walletPhone(ctx, walletId);
-  if (!to || to.length !== 10) throw new AppError("errors.phone_required", 422);
-  return createCodi(ctx, {
-    kind: "push",
-    merchantId: merchant.id,
-    purpose: "topup",
-    walletId,
-    amountCents,
-    concept: `Saldo ${merchant.name}`,
-    phone: to,
-    origin,
-  });
 }

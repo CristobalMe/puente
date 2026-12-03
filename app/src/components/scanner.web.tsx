@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { t } from "@/i18n/messages";
+import { feedback } from "@/lib/feedback";
 import { colors, radius, space } from "@/theme";
 import { Body, Button, Card, Row } from "./ui";
 
@@ -64,6 +65,7 @@ export function Scanner({ onScan }: { onScan: (data: string) => void }) {
               const hit = codes.find((x) => x.rawValue);
               if (hit && !fired.current) {
                 fired.current = true;
+                feedback.scan();
                 onScanRef.current(hit.rawValue);
                 return;
               }
@@ -136,7 +138,6 @@ export function Scanner({ onScan }: { onScan: (data: string) => void }) {
         />
         <View pointerEvents="none" style={styles.reticle} />
       </View>
-      <Body muted>{t("scan.hint")}</Body>
       {(zoomLevels || caps?.torch) && (
         <Row>
           {zoomLevels && (

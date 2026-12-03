@@ -1,4 +1,5 @@
 import { useNetworkState } from "expo-network";
+import { View } from "react-native";
 import { t } from "@/i18n/messages";
 import { Badge } from "./ui";
 
@@ -9,5 +10,9 @@ export function useOnline() {
 
 export function NetBadge() {
   const online = useOnline();
-  return <Badge label={online ? t("net.online") : t("net.offline")} tone={online ? "green" : "amber"} />;
+  return (
+    <View style={{ alignSelf: "center" }}>
+      <Badge label={online ? t("net.online") : t("net.offline")} tone={online ? "green" : "amber"} />
+    </View>
+  );
 }

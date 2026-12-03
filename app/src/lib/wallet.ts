@@ -82,12 +82,46 @@ export async function syncBalances() {
   return s.balances;
 }
 
-/** Online: CoDi push to the customer's own phone; paid to that merchant (closed-loop balance). */
-export async function createTopup(merchantSlug: string, amountCents: number) {
-  return api<{ payment_request_id: string; sandbox_url: string | null }>("/v1/wallets/me/topups", {
-    headers: await authHeader(),
-    body: { merchant_slug: merchantSlug, amount_cents: amountCents },
-  });
+export type TopupStatus = "awaiting_merchant" | "approved" | "rejected" | "cancelled" | "paid" | "expired";
+export type Topup = { id: string; status: TopupStatus; amount_cents: number; merchant_name: string; sandbox_url: string | null };
+
+/** Online: asks the merchant for a top-up. The CoDi push to this phone only goes out once the merchant accepts. */
+export async function requestTopup(merchantSlug: string, amountCents: number) {
+  return api<Topup>("/v1/wallets/me/topups", { headers: await authHeader(), body: { merchant_slug: merchantSlug, amount_cents: amountCents } });
+}
+
+export async function topupStatus(id: string) {
+  return api<Topup>(`/v1/wallets/me/topups/${id}`, { headers: await authHeader() });
+}
+
+export async function cancelTopup(id: string) {
+  return api<{ ok: true }>(`/v1/wallets/me/topups/${id}/cancel`, { headers: await authHeader(), body: {} });
+}
+
+export type ActivityItem = {
+  id: string;
+  type: "payment" | "topup";
+  amount_cents: number;
+  status: string;
+  via: "codi" | "wallet" | null;
+  who: string | null;
+  at: string;
+};
+const ACTIVITY_KEY = "puente.wallet.activity";
+
+/** History; the last copy is kept so it still shows without internet. */
+export async function walletActivity(online: boolean): Promise<{ items: ActivityItem[]; cached: boolean }> {
+  if (online) {
+    try {
+      const { items } = await api<{ items: ActivityItem[] }>("/v1/wallets/me/activity", { headers: await authHeader() });
+      await Storage.setItem(ACTIVITY_KEY, JSON.stringify(items));
+      return { items, cached: false };
+    } catch {
+      /* fall back to the saved copy */
+    }
+  }
+  const raw = await Storage.getItem(ACTIVITY_KEY);
+  return { items: raw ? (JSON.parse(raw) as ActivityItem[]) : [], cached: true };
 }
 
 /** Online: pay a scanned charge straight from the bank account (CoDi push to this phone). */

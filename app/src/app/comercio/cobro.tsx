@@ -1,10 +1,12 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, useWindowDimensions, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
+import { Appear, Pulse, Segmented, SuccessMark } from "@/components/motion";
 import { Scanner } from "@/components/scanner";
 import { Badge, Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
+import { feedback } from "@/lib/feedback";
 import { codiQr, getCharge, redeem, type Charge } from "@/lib/merchant";
 import { mxn, parseQr } from "@/lib/qr.ts";
 import { colors, space } from "@/theme";
@@ -35,6 +37,8 @@ export default function ChargeScreen() {
     const timer = setInterval(async () => {
       try {
         const c = await getCharge(id);
+        if (c.status === "paid") feedback.success();
+        else if (c.status !== "pending") feedback.error();
         setStatus(c.status);
         setPaidVia(c.paid_via);
       } catch {
@@ -45,7 +49,6 @@ export default function ChargeScreen() {
   }, [id, status]);
 
   async function showCodi() {
-    setTab("codi");
     if (codi) return;
     setCodiBusy(true);
     setError(null);
@@ -63,15 +66,18 @@ export default function ChargeScreen() {
     setError(null);
     const q = parseQr(data);
     if (q.kind !== "jws" || q.typ !== "puente.pay") {
+      feedback.error();
       setError(t("errors.payment_malformed"));
       return;
     }
     try {
       const out = await redeem(id, q.token);
+      feedback.success();
       setReceipt(out.receipt);
       setStatus("paid");
       setPaidVia("wallet");
     } catch (e) {
+      feedback.error();
       setError(errorText(e));
     }
   }
@@ -81,22 +87,46 @@ export default function ChargeScreen() {
   return (
     <Screen>
       <Stack.Screen options={{ title: t("merchant.title") }} />
-      <Card tint={paid ? "emerald" : status === "pending" ? "blue" : "red"} pad="lg">
-        <Eyebrow color={colors.ink}>{paid ? t("merchant.paid") : status === "pending" ? t("merchant.waiting") : t("merchant.expired")}</Eyebrow>
-        <Title level="display">{mxn(Number(amount))}</Title>
-        {paid && <Badge label={paidVia === "codi" ? t("merchant.paid_codi") : t("merchant.paid_wallet")} tone="dark" />}
-      </Card>
+      {paid ? (
+        <Appear scale={0.96}>
+          <Card tint="green" pad="lg" style={{ alignItems: "center", gap: space.md }}>
+            <SuccessMark />
+            <Title level="display">{mxn(Number(amount))}</Title>
+            <Badge label={`${t("merchant.paid")} · ${paidVia === "codi" ? t("merchant.paid_codi") : t("merchant.paid_wallet")}`} tone="dark" />
+          </Card>
+        </Appear>
+      ) : (
+        <Card tint={status === "pending" ? "blue" : "red"} pad="lg">
+          <Row>
+            {status === "pending" && <Pulse />}
+            <Eyebrow color={colors.ink}>{status === "pending" ? t("merchant.waiting") : t("merchant.expired")}</Eyebrow>
+          </Row>
+          <Title level="display">{mxn(Number(amount))}</Title>
+        </Card>
+      )}
 
       {status === "pending" && !scanning && (
         <>
-          <Row>
-            <Button title={t("merchant.tab_puente")} size="sm" variant={tab === "puente" ? "dark" : "secondary"} style={{ flex: 1 }} onPress={() => setTab("puente")} />
-            <Button title={t("merchant.tab_codi")} size="sm" variant={tab === "codi" ? "dark" : "secondary"} style={{ flex: 1 }} onPress={showCodi} loading={codiBusy} />
-          </Row>
-          <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg, minHeight: qrSize + space.lg * 2 }}>
-            {value ? <QRCode value={value} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} /> : null}
+          <Segmented
+            options={[
+              { value: "puente", label: t("merchant.tab_puente") },
+              { value: "codi", label: t("merchant.tab_codi") },
+            ]}
+            value={tab}
+            onChange={(v) => {
+              setTab(v);
+              if (v === "codi") showCodi();
+            }}
+          />
+          <View style={{ alignItems: "center", justifyContent: "center", backgroundColor: colors.white, padding: space.lg, minHeight: qrSize + space.lg * 2 }}>
+            {value ? (
+              <Appear key={tab} scale={0.98} from={0}>
+                <QRCode value={value} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
+              </Appear>
+            ) : codiBusy ? (
+              <ActivityIndicator color={colors.primaryStrong} />
+            ) : null}
           </View>
-          <Body muted>{tab === "puente" ? t("merchant.puente_hint") : t("merchant.codi_hint")}</Body>
           <Button
             title={t("merchant.scan_payment")}
             variant="dark"
@@ -119,9 +149,11 @@ export default function ChargeScreen() {
       {receipt && (
         <>
           <Eyebrow>{t("merchant.show_receipt")}</Eyebrow>
-          <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg }}>
-            <QRCode value={receipt} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
-          </View>
+          <Appear delay={200}>
+            <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg }}>
+              <QRCode value={receipt} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
+            </View>
+          </Appear>
         </>
       )}
 

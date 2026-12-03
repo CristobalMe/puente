@@ -1,7 +1,10 @@
 import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
-import { Body, Button, Card, Eyebrow, Field, Row, Screen } from "@/components/ui";
+import { Animated } from "react-native";
+import { Segmented, useShake } from "@/components/motion";
+import { Body, Button, Eyebrow, Field, Screen } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
+import { feedback } from "@/lib/feedback";
 import { signUp } from "@/lib/merchant";
 import { colors } from "@/theme";
 
@@ -27,6 +30,7 @@ export default function MerchantSignup() {
   const [rfc, setRfc] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const shake = useShake();
 
   const clabeBad = clabe.length === 18 && !clabeOk(clabe);
   const ready = business.trim().length >= 2 && phone.length === 10 && pin.length >= 4 && owner.trim().length >= 3 && clabeOk(clabe);
@@ -36,8 +40,11 @@ export default function MerchantSignup() {
     setError(null);
     try {
       await signUp({ business_name: business.trim(), phone, pin, owner_name: owner.trim(), clabe, entity, tax_id: rfc.trim() || undefined });
+      feedback.success();
       router.replace("/comercio");
     } catch (e) {
+      feedback.error();
+      shake.shake();
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -53,20 +60,23 @@ export default function MerchantSignup() {
       <Field label={t("merchant.pin")} value={pin} onChangeText={(v) => setPin(digits(v, 6))} keyboardType="number-pad" secureTextEntry />
 
       <Eyebrow style={{ marginTop: 8 }}>02 · {t("merchant.step_bank")}</Eyebrow>
-      <Card tint="blue" pad="sm">
-        <Body>{t("merchant.bank_hint")}</Body>
-      </Card>
       <Field label={t("merchant.owner")} value={owner} onChangeText={setOwner} autoCapitalize="words" maxLength={120} />
       <Field label={t("merchant.clabe")} value={clabe} onChangeText={(v) => setClabe(digits(v, 18))} keyboardType="number-pad" />
       {clabeBad && <Body color={colors.dangerStrong}>{t("errors.clabe_invalid")}</Body>}
       <Eyebrow>{t("merchant.entity")}</Eyebrow>
-      <Row>
-        <Button title={t("merchant.person")} size="sm" variant={entity === "PERSON" ? "dark" : "secondary"} style={{ flex: 1 }} onPress={() => setEntity("PERSON")} />
-        <Button title={t("merchant.company")} size="sm" variant={entity === "BUSINESS" ? "dark" : "secondary"} style={{ flex: 1 }} onPress={() => setEntity("BUSINESS")} />
-      </Row>
+      <Segmented
+        options={[
+          { value: "PERSON", label: t("merchant.person") },
+          { value: "BUSINESS", label: t("merchant.company") },
+        ]}
+        value={entity}
+        onChange={setEntity}
+      />
       <Field label={t("merchant.rfc")} value={rfc} onChangeText={(v) => setRfc(v.toUpperCase().slice(0, 13))} autoCapitalize="characters" />
 
-      <Button title={t("merchant.create")} variant="success" size="lg" onPress={go} loading={busy} disabled={!ready} />
+      <Animated.View style={shake.style}>
+        <Button title={t("merchant.create")} variant="success" size="lg" haptic="press" onPress={go} loading={busy} disabled={!ready} />
+      </Animated.View>
       {error && <Body color={colors.dangerStrong}>{error}</Body>}
     </Screen>
   );

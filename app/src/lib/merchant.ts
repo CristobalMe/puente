@@ -64,3 +64,22 @@ export const getCharge = (id: string) => api<Charge>(`/v1/merchant/charges/${id}
 
 export const redeem = (id: string, payment: string) =>
   api<{ receipt: string; balance_cents: number }>(`/v1/merchant/charges/${id}/redeem`, { headers: headers(), body: { payment } });
+
+export type ActivityItem = {
+  id: string;
+  type: "charge" | "topup" | "payment";
+  amount_cents: number;
+  status: string;
+  via: "codi" | "wallet" | null;
+  who: string | null;
+  at: string;
+};
+
+export const activity = () =>
+  api<{ today: { sales_cents: number; count: number; topups_cents: number }; items: ActivityItem[] }>("/v1/merchant/activity", { headers: headers() });
+
+export type TopupRequest = { id: string; amount_cents: number; customer: string | null; phone: string | null; created_at: string };
+
+export const topupInbox = () => api<{ requests: TopupRequest[] }>("/v1/merchant/topups", { headers: headers() });
+export const acceptTopup = (id: string) => api<{ id: string; status: string }>(`/v1/merchant/topups/${id}/accept`, { headers: headers(), body: {} });
+export const rejectTopup = (id: string) => api<{ id: string; status: string }>(`/v1/merchant/topups/${id}/reject`, { headers: headers(), body: {} });

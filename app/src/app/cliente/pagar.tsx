@@ -3,9 +3,11 @@ import { useEffect, useState } from "react";
 import { useWindowDimensions, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 import { useOnline } from "@/components/net-badge";
+import { Appear, Pulse, SuccessMark } from "@/components/motion";
 import { Scanner } from "@/components/scanner";
-import { Badge, Body, Button, Card, Eyebrow, Screen, Title } from "@/components/ui";
+import { Badge, Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
+import { feedback } from "@/lib/feedback";
 import { openExternal } from "@/lib/open";
 import { mxn, parseQr } from "@/lib/qr.ts";
 import { session } from "@/lib/session";
@@ -41,7 +43,10 @@ export default function Pay() {
     if (step !== "bank" || !scanned) return;
     const timer = setInterval(async () => {
       try {
-        if ((await chargeStatus(scanned.claims.cid)).status === "paid") setStep("done");
+        if ((await chargeStatus(scanned.claims.cid)).status === "paid") {
+          feedback.success();
+          setStep("done");
+        }
       } catch {
         /* keep polling */
       }
@@ -63,6 +68,7 @@ export default function Pay() {
       setSandboxUrl(out.sandbox_url);
       setStep("bank");
     } catch (e) {
+      feedback.error();
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -73,8 +79,10 @@ export default function Pay() {
     setError(null);
     try {
       setPayment(await signPayment(claims, t("pay.confirm_prompt")));
+      feedback.press();
       setStep("show");
     } catch (e) {
+      feedback.error();
       setError(errorText(e));
     }
   }
@@ -84,9 +92,11 @@ export default function Pay() {
     try {
       if (q.kind !== "jws" || q.typ !== "puente.rcpt") throw new Error("errors.payment_malformed");
       const r = await applyReceipt(q.token);
+      feedback.success();
       setLeft(r.bal);
       setStep("done");
     } catch (e) {
+      feedback.error();
       setError(errorText(e));
       setStep("show");
     }
@@ -96,24 +106,32 @@ export default function Pay() {
     <Screen>
       <Stack.Screen options={{ title: claims.mname }} />
 
-      <Card tint={step === "done" ? "emerald" : "blue"} pad="lg">
-        <Eyebrow color={colors.ink}>{step === "done" ? t("receipt.title") : t("pay.eyebrow")}</Eyebrow>
-        <Title level="display">{mxn(claims.amt)}</Title>
-        <Body>{claims.mname}</Body>
-      </Card>
+      {step === "done" ? (
+        <Appear scale={0.96}>
+          <Card tint="green" pad="lg" style={{ alignItems: "center", gap: space.md }}>
+            <SuccessMark />
+            <Title level="display">{mxn(claims.amt)}</Title>
+            <Body>
+              {t("receipt.title")} · {claims.mname}
+            </Body>
+          </Card>
+        </Appear>
+      ) : (
+        <Card tint="blue" pad="lg">
+          <Eyebrow color={colors.ink}>{t("pay.eyebrow")}</Eyebrow>
+          <Title level="display">{mxn(claims.amt)}</Title>
+          <Body>{claims.mname}</Body>
+        </Card>
+      )}
 
       {step === "choose" && (
         <>
           {online && (
-            <View style={{ gap: space.sm }}>
-              <Button title={t("pay.with_codi")} size="lg" onPress={payWithBank} loading={busy} />
-              <Body muted>{t("pay.with_codi_hint")}</Body>
-            </View>
+            <Button title={t("pay.with_codi")} size="lg" haptic="press" onPress={payWithBank} loading={busy} />
           )}
           <Card tint="gray">
             <Eyebrow>{t("pay.balance_left")}</Eyebrow>
             <Title level="h2">{balance === null ? "…" : mxn(balance)}</Title>
-            {!online && <Body muted>{t("pay.offline_note")}</Body>}
             <Button
               title={t("pay.with_balance")}
               variant={online ? "secondary" : "primary"}
@@ -127,19 +145,25 @@ export default function Pay() {
       )}
 
       {step === "bank" && (
-        <Card tint="amber">
-          <Eyebrow>{t("pay.check_bank")}</Eyebrow>
-          <Body>{t("pay.check_bank_hint")}</Body>
-          {sandboxUrl && <Button title={t("pay.open_sandbox")} variant="secondary" onPress={() => openExternal(sandboxUrl)} />}
-        </Card>
+        <Appear>
+          <Card tint="amber">
+            <Row>
+              <Pulse color={colors.accentStrong} />
+              <Body style={{ flex: 1 }}>{t("pay.check_bank")}</Body>
+            </Row>
+            {sandboxUrl && <Button title={t("pay.open_sandbox")} variant="secondary" onPress={() => openExternal(sandboxUrl)} />}
+          </Card>
+        </Appear>
       )}
 
       {step === "show" && payment && (
         <>
           <Eyebrow>{t("pay.show_merchant")}</Eyebrow>
-          <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg }}>
-            <QRCode value={payment} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
-          </View>
+          <Appear scale={0.98}>
+            <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg }}>
+              <QRCode value={payment} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
+            </View>
+          </Appear>
           <Button title={t("pay.scan_receipt")} variant="dark" size="lg" onPress={() => setStep("scan_receipt")} />
         </>
       )}

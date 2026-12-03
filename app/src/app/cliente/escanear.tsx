@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Scanner } from "@/components/scanner";
 import { Body, Button, Card, Screen } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
+import { feedback } from "@/lib/feedback";
 import { parseQr } from "@/lib/qr.ts";
 import { session } from "@/lib/session";
 import { verifyChargeRequest } from "@/lib/wallet";
@@ -15,12 +16,16 @@ export default function ScanCharge() {
 
   async function onScan(data: string) {
     const q = parseQr(data);
-    if (q.kind !== "charge") return setError(t("scan.unknown"));
+    if (q.kind !== "charge") {
+      feedback.error();
+      return setError(t("scan.unknown"));
+    }
     try {
       const claims = await verifyChargeRequest(q.request);
       session.scanned = { url: q.url, request: q.request, claims };
       router.replace("/cliente/pagar");
     } catch (e) {
+      feedback.error();
       setError(errorText(e));
     }
   }
