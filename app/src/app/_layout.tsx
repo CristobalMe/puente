@@ -9,6 +9,7 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 import { View } from "react-native";
+import { BackButton } from "@/components/ui";
 import { preloadFeedback } from "@/lib/feedback";
 import { colors, fonts } from "@/theme";
 
@@ -30,6 +31,8 @@ export default function RootLayout() {
           headerTitleStyle: { fontFamily: fonts.extrabold, fontSize: 18 },
           headerBackButtonDisplayMode: "minimal",
           headerBackTitle: "Regresar",
+          // Native default back button renders a ~30x30 tap target; this swaps in one sized to the 44x44 minimum.
+          headerLeft: (props) => <BackButton onPress={props.onPress} canGoBack={props.canGoBack} />,
           contentStyle: { backgroundColor: colors.background },
         }}
       >

@@ -100,6 +100,27 @@ export function Button({ title, variant = "primary", size = "md", loading, disab
   );
 }
 
+// ---------- BackButton (header): 44x44 tap target around a small chevron, same visual size as before ----------
+export function BackButton({ onPress, canGoBack = true }: { onPress?: () => void; canGoBack?: boolean }) {
+  const press = usePressScale(0.85);
+  if (!canGoBack) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Regresar"
+      hitSlop={8}
+      onPress={onPress}
+      onPressIn={press.onPressIn}
+      onPressOut={press.onPressOut}
+      style={styles.backButton}
+    >
+      <Animated.View style={{ transform: [{ scale: press.scale }, { rotate: "45deg" }] }}>
+        <View style={styles.backChevron} />
+      </Animated.View>
+    </Pressable>
+  );
+}
+
 // ---------- Card ("color block": solid fill, no border, no shadow) ----------
 type Tint = "white" | "gray" | "blue" | "green" | "amber" | "red" | "primary" | "emerald" | "yellow" | "dark";
 const tintBg: Record<Tint, { bg: string; fg: string }> = {
@@ -246,4 +267,6 @@ const styles = StyleSheet.create({
   },
   screen: { flex: 1, backgroundColor: colors.background },
   screenContent: { padding: space.xl, gap: space.lg },
+  backButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  backChevron: { width: 10, height: 10, borderLeftWidth: 2.5, borderBottomWidth: 2.5, borderColor: colors.ink },
 });
