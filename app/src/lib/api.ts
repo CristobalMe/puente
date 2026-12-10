@@ -12,6 +12,10 @@ let cached: string | null = null;
 export async function apiUrl() {
   if (cached) return cached;
   // Web: `?api=https://...` (e.g. a shared ngrok link) sets the server once and is remembered.
+  // Trusted by design, not just regex-shape: anyone who can get a user to open a crafted link
+  // can point the app at a server of their choosing. Fine for this dev/demo flow (no secrets
+  // live only client-side; the backend still owns auth), but don't reuse this pattern once the
+  // app carries real credentials without adding an origin allow-list.
   const fromQuery = Platform.OS === "web" ? new URLSearchParams(globalThis.location?.search ?? "").get("api") : null;
   if (fromQuery && /^https?:\/\/[\w.:-]+\/?$/.test(fromQuery)) {
     await setApiUrl(fromQuery);

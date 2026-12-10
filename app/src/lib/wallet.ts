@@ -35,6 +35,13 @@ export async function loadWallet(): Promise<State | null> {
   return state;
 }
 
+/** Like loadWallet(), but fails with a clean ApiError instead of letting callers null-assert. */
+async function requireWallet(): Promise<State> {
+  const s = await loadWallet();
+  if (!s) throw new ApiError("errors.wallet_missing", 0);
+  return s;
+}
+
 async function secretKey() {
   if (secret) return secret;
   const hex = await Storage.getItem(K.secret);
@@ -68,13 +75,13 @@ export async function refreshIssuer() {
 }
 
 async function authHeader() {
-  const s = (await loadWallet())!;
+  const s = await requireWallet();
   return { "x-wallet-auth": signJws(await secretKey(), s.walletId, "puente.auth", { wid: s.walletId, iat: Math.floor(Date.now() / 1000) }) };
 }
 
 /** Online: refresh balances from the server (source of truth). Offline callers just read `state.balances`. */
 export async function syncBalances() {
-  const s = (await loadWallet())!;
+  const s = await requireWallet();
   const res = await api<{ balances: Balance[] }>("/v1/wallets/me/balances", { headers: await authHeader() });
   s.balances = res.balances;
   s.syncedAt = new Date().toISOString();
@@ -150,7 +157,7 @@ export async function signPayment(req: ChargeRequest, prompt: string) {
     const auth = await LocalAuthentication.authenticateAsync({ promptMessage: prompt });
     if (!auth.success) throw new ApiError("errors.auth_cancelled", 0);
   }
-  const s = (await loadWallet())!;
+  const s = await requireWallet();
   s.counter += 1; // persisted before showing the QR: a counter is never reused, even if the app crashes
   await save();
   // Kept short so the QR stays easy to scan: the wallet id travels in the header (kid);
@@ -160,7 +167,7 @@ export async function signPayment(req: ChargeRequest, prompt: string) {
 
 /** Offline: the merchant's receipt QR updates the cached balance. */
 export async function applyReceipt(token: string) {
-  const s = (await loadWallet())!;
+  const s = await requireWallet();
   if (!s.issuer) throw new ApiError("errors.wallet_missing", 0);
   const r = verifyIssuerJws<Receipt>(token, s.issuer, "puente.rcpt");
   if (r.wid !== s.walletId) throw new ApiError("errors.payment_mismatch", 0);
