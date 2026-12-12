@@ -5,6 +5,7 @@ import QRCode from "react-native-qrcode-svg";
 import { useOnline } from "@/components/net-badge";
 import { Appear, Pulse, SuccessMark } from "@/components/motion";
 import { Scanner } from "@/components/scanner";
+import { TourTarget, useTour } from "@/components/tour";
 import { Badge, Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { feedback } from "@/lib/feedback";
@@ -53,6 +54,23 @@ export default function Pay() {
     }, 2500);
     return () => clearInterval(timer);
   }, [step, scanned]);
+
+  const chooseTour = useTour(
+    "cliente-pagar",
+    [
+      { target: "codi", title: t("tour.pay.codi.title"), body: t("tour.pay.codi.body") },
+      { target: "balance", title: t("tour.pay.balance.title"), body: t("tour.pay.balance.body") },
+    ],
+    step === "choose" && balance !== null,
+  );
+  const receiptTour = useTour(
+    "cliente-recibo",
+    [
+      { target: "qr", title: t("tour.pay.qr.title"), body: t("tour.pay.qr.body") },
+      { target: "receipt", title: t("tour.pay.receipt.title"), body: t("tour.pay.receipt.body") },
+    ],
+    step === "show" && !!payment,
+  );
 
   if (!scanned) {
     router.replace("/cliente");
@@ -127,8 +145,11 @@ export default function Pay() {
       {step === "choose" && (
         <>
           {online && (
-            <Button title={t("pay.with_codi")} size="lg" haptic="press" onPress={payWithBank} loading={busy} />
+            <TourTarget tour={chooseTour} id="codi">
+              <Button title={t("pay.with_codi")} size="lg" haptic="press" onPress={payWithBank} loading={busy} />
+            </TourTarget>
           )}
+          <TourTarget tour={chooseTour} id="balance">
           <Card tint="gray">
             <Eyebrow>{t("pay.balance_left")}</Eyebrow>
             <Title level="h2">{balance === null ? "…" : mxn(balance)}</Title>
@@ -141,6 +162,8 @@ export default function Pay() {
             />
             {balance !== null && balance < claims.amt && <Badge label={t("errors.insufficient_balance")} tone="red" />}
           </Card>
+          </TourTarget>
+          <Button title={t("tour.replay")} variant="ghost" size="sm" onPress={chooseTour.restart} />
         </>
       )}
 
@@ -159,12 +182,16 @@ export default function Pay() {
       {step === "show" && payment && (
         <>
           <Eyebrow>{t("pay.show_merchant")}</Eyebrow>
-          <Appear scale={0.98}>
-            <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg }}>
-              <QRCode value={payment} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
-            </View>
-          </Appear>
-          <Button title={t("pay.scan_receipt")} variant="dark" size="lg" onPress={() => setStep("scan_receipt")} />
+          <TourTarget tour={receiptTour} id="qr">
+            <Appear scale={0.98}>
+              <View style={{ alignItems: "center", backgroundColor: colors.white, padding: space.lg }}>
+                <QRCode value={payment} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
+              </View>
+            </Appear>
+          </TourTarget>
+          <TourTarget tour={receiptTour} id="receipt">
+            <Button title={t("pay.scan_receipt")} variant="dark" size="lg" onPress={() => setStep("scan_receipt")} />
+          </TourTarget>
         </>
       )}
 
@@ -187,6 +214,8 @@ export default function Pay() {
           <Body>{error}</Body>
         </Card>
       )}
+      {chooseTour.element}
+      {receiptTour.element}
     </Screen>
   );
 }

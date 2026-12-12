@@ -2,6 +2,7 @@ import { Stack, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { Appear, Pulse, Segmented, SuccessMark } from "@/components/motion";
+import { TourTarget, useTour } from "@/components/tour";
 import { Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { api } from "@/lib/api";
@@ -27,6 +28,20 @@ export default function TopupScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const last = useRef<Topup["status"] | null>(null);
+  const formTour = useTour(
+    "cliente-recarga",
+    [
+      { target: "merchants", title: t("tour.topup.merchants.title"), body: t("tour.topup.merchants.body") },
+      { target: "amount", title: t("tour.topup.amount.title"), body: t("tour.topup.amount.body") },
+      { target: "go", title: t("tour.topup.go.title"), body: t("tour.topup.go.body") },
+    ],
+    !topup && !!merchants?.length,
+  );
+  const waitTour = useTour(
+    "cliente-recarga-espera",
+    [{ target: "status", title: t("tour.topup.wait.title"), body: t("tour.topup.wait.body") }],
+    topup?.status === "awaiting_merchant",
+  );
 
   useEffect(() => {
     api<{ merchants: MerchantOpt[] }>("/v1/merchants")
@@ -104,6 +119,7 @@ export default function TopupScreen() {
     return (
       <Screen>
         <Stack.Screen options={{ title: t("topup.title") }} />
+        <TourTarget tour={waitTour} id="status">
         <Appear key={topup.status}>
           <Card tint={waiting ? (topup.status === "approved" ? "amber" : "blue") : "red"} pad="lg">
             <Eyebrow color={colors.ink}>{m}</Eyebrow>
@@ -122,11 +138,13 @@ export default function TopupScreen() {
             </Row>
           </Card>
         </Appear>
+        </TourTarget>
         {topup.status === "approved" && topup.sandbox_url && (
           <Button title={t("pay.open_sandbox")} variant="secondary" onPress={() => openExternal(topup.sandbox_url!)} />
         )}
         {topup.status === "awaiting_merchant" && <Button title={t("topup.cancel")} variant="ghost" onPress={cancel} />}
         {!waiting && <Button title={t("topup.again")} size="lg" onPress={() => setTopup(null)} />}
+        {waitTour.element}
       </Screen>
     );
   }
@@ -142,7 +160,7 @@ export default function TopupScreen() {
       {!!merchants?.length && (
         <>
           <Eyebrow>{t("topup.where")}</Eyebrow>
-          <View style={{ gap: space.sm }}>
+          <TourTarget tour={formTour} id="merchants" style={{ gap: space.sm }}>
             {merchants.map((x, i) => (
               <Appear key={x.slug} delay={i * 40}>
                 <Card
@@ -157,10 +175,15 @@ export default function TopupScreen() {
                 </Card>
               </Appear>
             ))}
-          </View>
+          </TourTarget>
           <Eyebrow>{t("topup.amount")}</Eyebrow>
-          <Segmented options={AMOUNTS.map((a) => ({ value: a, label: mxn(Number(a)) }))} value={amount} onChange={setAmount} />
-          <Button title={t("topup.go")} size="lg" haptic="press" onPress={ask} loading={busy} disabled={!slug} />
+          <TourTarget tour={formTour} id="amount">
+            <Segmented options={AMOUNTS.map((a) => ({ value: a, label: mxn(Number(a)) }))} value={amount} onChange={setAmount} />
+          </TourTarget>
+          <TourTarget tour={formTour} id="go">
+            <Button title={t("topup.go")} size="lg" haptic="press" onPress={ask} loading={busy} disabled={!slug} />
+          </TourTarget>
+          <Button title={t("tour.replay")} variant="ghost" size="sm" onPress={formTour.restart} />
         </>
       )}
       {error && (
@@ -168,6 +191,7 @@ export default function TopupScreen() {
           <Body>{error}</Body>
         </Card>
       )}
+      {formTour.element}
     </Screen>
   );
 }
