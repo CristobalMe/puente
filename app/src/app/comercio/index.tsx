@@ -27,6 +27,12 @@ export default function MerchantHome() {
   const bump = useRef(new Animated.Value(1)).current;
   const activating = merchant?.bank_status === "PENDING" || merchant?.bank_status === "PROCESSING";
   const bankTour = useTour("comercio-clabe", [{ target: "bank", title: t("tour.bank.title"), body: t("tour.bank.body") }], activating, merchant?.id);
+  const topupTour = useTour(
+    "comercio-recarga",
+    [{ target: "topup", title: t("tour.topupreq.title"), body: t("tour.topupreq.body") }],
+    !!merchant && requests.length > 0,
+    merchant?.id,
+  );
   const keypadTour = useTour(
     "comercio-teclado",
     [
@@ -174,8 +180,9 @@ export default function MerchantHome() {
         </TourTarget>
       )}
 
-      {requests.map((r) => (
-        <Appear key={r.id} scale={0.97}>
+      {requests.map((r, i) => (
+        <TourTarget key={r.id} tour={topupTour} id={i === 0 ? "topup" : `topup-${i}`}>
+        <Appear scale={0.97}>
           <Card tint="amber">
             <Eyebrow>
               {t("merchant.topup_request")} · {[r.customer, r.phone].filter(Boolean).join(" ")}
@@ -196,6 +203,7 @@ export default function MerchantHome() {
             </Row>
           </Card>
         </Appear>
+        </TourTarget>
       ))}
       {notice && requests.length === 0 && (
         <Appear key={notice}>
@@ -238,6 +246,7 @@ export default function MerchantHome() {
       </Row>
       {bankTour.element}
       {keypadTour.element}
+      {topupTour.element}
     </Screen>
   );
 }

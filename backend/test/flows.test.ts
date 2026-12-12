@@ -10,7 +10,8 @@ import pg from "pg";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { createPool, type Db } from "../src/db.js";
-import { signStandardWebhook } from "../src/pey/client.js";
+import { createPey, signStandardWebhook } from "../src/pey/client.js";
+import { PeyError } from "../src/pey/types.js";
 import { migrate } from "../scripts/migrate.js";
 import { DEMO_MERCHANTS, DEMO_PIN, seed } from "../scripts/seed.js";
 import { verifyIssuerJws, WalletSim } from "./wallet-sim.js";
@@ -181,6 +182,37 @@ describe("step 0 · one QR for both paths", () => {
     // The session cookie needs the exact origin and credentials, never "*".
     expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:8082");
     expect(res.headers["access-control-allow-credentials"]).toBe("true");
+  });
+});
+
+describe("pey rejects the push", () => {
+  /** The sandbox bank, except that creating a push fails the way pey does for a phone without CoDi. */
+  async function appWhere(createPush: () => Promise<never>) {
+    const real = createPey(cfg);
+    const pey = new Proxy(real, { get: (t, k) => (k === "createPush" ? createPush : Reflect.get(t, k, t) instanceof Function ? (Reflect.get(t, k, t) as Function).bind(t) : Reflect.get(t, k, t)) });
+    return (await buildApp(cfg, db, { pey, noPoller: true })).app;
+  }
+  const push = async (a: FastifyInstance) => {
+    const { charge } = (await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: auth, payload: { amount_cents: 100 } })).json();
+    return a.inject({ method: "POST", url: `/p/${charge.id}/push`, payload: { phone: "5512345678" } });
+  };
+
+  it("a phone without CoDi gets its own, actionable error code", async () => {
+    const a = await appWhere(async () => {
+      throw new PeyError(400, "CREATE_CODI_PN_ERROR", "El teléfono no está registrado en Banxico.");
+    });
+    const res = await push(a);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe("errors.codi_not_registered");
+    await a.close();
+  });
+
+  it("any other 400 from pey keeps the generic code", async () => {
+    const a = await appWhere(async () => {
+      throw new PeyError(400, "INVALID_AMOUNT", "Monto inválido");
+    });
+    expect((await push(a)).json().error.code).toBe("errors.pey_rejected");
+    await a.close();
   });
 });
 

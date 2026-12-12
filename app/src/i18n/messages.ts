@@ -170,6 +170,15 @@ const messages = {
   "tour.pay.receipt.title": "Tu recibo",
   "tour.pay.receipt.body": "Después de validar, el comercio te muestra un recibo. Escanéalo aquí para actualizar tu saldo.",
 
+  "tour.paid.title": "¡Cobro recibido!",
+  "tour.paid.body": "El dinero llega directo a tu CLABE. Puente no guarda dinero, solo lleva la cuenta.",
+  "tour.topupreq.title": "Un cliente quiere recargar",
+  "tour.topupreq.body": "Si aceptas, le llega un cobro CoDi a su banco. Cuando lo apruebe, el dinero cae en tu CLABE y queda como su saldo para gastar aquí. Si no lo reconoces, recházalo.",
+  "tour.offline.pay.title": "Sin internet sí puedes pagar",
+  "tour.offline.pay.body": "Escanea el QR del comercio y paga con tu saldo. Lo confirmas con tu huella o rostro.",
+  "tour.offline.topup.title": "Recargar necesita internet",
+  "tour.offline.topup.body": "Hazlo cuando tengas conexión. Tu saldo guardado sigue disponible.",
+
   "common.cancel": "Cancelar",
   "common.retry": "Reintentar",
   "common.save": "Guardar",
@@ -184,6 +193,7 @@ const messages = {
   "errors.not_found": "No encontrado.",
   "errors.login_failed": "Celular o PIN incorrectos.",
   "errors.too_many_attempts": "Demasiados intentos. Espera 15 minutos.",
+  "errors.codi_not_registered": "Ese celular no tiene CoDi activo. Actívalo en la app de tu banco y vuelve a intentar.",
   "errors.rate_limited": "Demasiadas solicitudes. Espera unos minutos.",
   "errors.phone_taken": "Ese celular ya tiene una cuenta. Entra con tu PIN.",
   "errors.phone_required": "Agrega tu celular para recibir el cobro CoDi.",

@@ -1,7 +1,7 @@
 // Run: npm test
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nextUsable, padRect, placeTip, visible } from "./tour-layout.ts";
+import { nextUsable, padRect, placeTip, TourLock, visible } from "./tour-layout.ts";
 
 const win = { width: 400, height: 800 };
 
@@ -31,4 +31,17 @@ test("nextUsable skips steps whose target is missing", () => {
   assert.equal(nextUsable(1, 3, (i) => ok.has(i)), 2);
   assert.equal(nextUsable(3, 3, (i) => ok.has(i)), -1);
   assert.equal(nextUsable(0, 0, () => true), -1);
+});
+
+test("TourLock lets one tour at a time hold the screen", () => {
+  const lock = new TourLock();
+  const a = {};
+  const b = {};
+  assert.equal(lock.take(a), true);
+  assert.equal(lock.take(a), true); // already the owner: moving to its next step
+  assert.equal(lock.take(b), false);
+  lock.release(b); // a stranger cannot release it
+  assert.equal(lock.take(b), false);
+  lock.release(a);
+  assert.equal(lock.take(b), true);
 });

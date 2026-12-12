@@ -41,6 +41,15 @@ export default function ClientHome() {
     ready === true,
   );
 
+  const offlineTour = useTour(
+    "cliente-sin-internet",
+    [
+      { target: "pay", title: t("tour.offline.pay.title"), body: t("tour.offline.pay.body") },
+      { target: "topup", title: t("tour.offline.topup.title"), body: t("tour.offline.topup.body") },
+    ],
+    ready === true && !online,
+  );
+
   const refresh = useCallback(async () => {
     const w = await loadWallet();
     setReady(!!w);
@@ -116,11 +125,11 @@ export default function ClientHome() {
             </Appear>
           ))}
           </TourTarget>
-          <TourTarget tour={homeTour} id="pay">
+          <TourTarget tour={[homeTour, offlineTour]} id="pay">
             <Button title={t("client.pay")} size="lg" haptic="press" onPress={() => router.push("/cliente/escanear")} />
           </TourTarget>
           <Row>
-            <TourTarget tour={homeTour} id="topup" style={{ flex: 1 }}>
+            <TourTarget tour={[homeTour, offlineTour]} id="topup" style={{ flex: 1 }}>
               <Button title={t("client.topup")} variant="secondary" size="lg" disabled={!online} onPress={() => router.push("/cliente/recargar")} />
             </TourTarget>
             <Button title={t("history.title")} variant="secondary" size="lg" style={{ flex: 1 }} onPress={() => router.push("/cliente/historial")} />
@@ -134,6 +143,7 @@ export default function ClientHome() {
       )}
       {welcomeTour.element}
       {homeTour.element}
+      {offlineTour.element}
     </Screen>
   );
 }

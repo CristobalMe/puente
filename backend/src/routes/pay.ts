@@ -40,7 +40,7 @@ export async function payRoutes(app: FastifyInstance, ctx: Ctx) {
     const script = `
 const id=${JSON.stringify(id)};
 const $=(s)=>document.getElementById(s);
-const msgs={"errors.charge_not_pending":"Este cobro ya no está pendiente.","errors.charge_expired":"El cobro venció. Pide uno nuevo.","errors.pey_rejected":"El banco rechazó la solicitud. Revisa el número.","errors.pey_unavailable":"CoDi no responde en este momento. Intenta de nuevo.","errors.pey_busy":"Demasiados intentos. Espera un momento.","errors.validation":"Revisa tu número: deben ser 10 dígitos.","errors.bank_not_active":"El comercio aún no puede recibir pagos."};
+const msgs={"errors.charge_not_pending":"Este cobro ya no está pendiente.","errors.charge_expired":"El cobro venció. Pide uno nuevo.","errors.pey_rejected":"El banco rechazó la solicitud. Revisa el número.","errors.codi_not_registered":"Ese celular no tiene CoDi activo. Actívalo en la app de tu banco y vuelve a intentar.","errors.pey_unavailable":"CoDi no responde en este momento. Intenta de nuevo.","errors.pey_busy":"Demasiados intentos. Espera un momento.","errors.validation":"Revisa tu número: deben ser 10 dígitos.","errors.bank_not_active":"El comercio aún no puede recibir pagos."};
 function show(st){
   if(st==='paid'){$('form').hidden=true;$('sent').hidden=true;$('done').hidden=false;$('badge').className='badge b-green';$('badge').textContent='Pagado';}
   if(st==='expired'||st==='cancelled'){$('form').hidden=true;$('badge').className='badge b-red';$('badge').textContent=st==='expired'?'Vencido':'Cancelado';}

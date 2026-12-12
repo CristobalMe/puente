@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Modal, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from "react-native";
 import { t } from "@/i18n/messages";
-import { nextUsable, padRect, placeTip, visible, type Rect } from "@/lib/tour-layout";
+import { nextUsable, padRect, placeTip, TourLock, visible, type Rect } from "@/lib/tour-layout";
 import { tourMark, tourSeen } from "@/lib/tour";
 import { colors, radius, space } from "@/theme";
 import { Appear } from "./motion";
@@ -24,6 +24,11 @@ const DIM = "rgba(17,24,39,0.78)";
 const HOLE_PAD = 8;
 /** Lets the screen finish its first layout and entrance animations before measuring. */
 const START_DELAY_MS = 700;
+/** A tour that has to wait for another one checks again this often. */
+const RETRY_MS = 500;
+const RETRIES = 40;
+const lock = new TourLock();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Node = ElementRef<typeof View>;
 
@@ -44,34 +49,48 @@ export function useTour(name: string, steps: TourStep[], enabled = true, scope?:
   const live = useRef({ steps, win });
   live.current = { steps, win };
   const [shown, setShown] = useState<{ index: number; rect: Rect } | null>(null);
+  const me = useRef({}).current;
+  useEffect(() => () => lock.release(me), [me]);
 
   const finish = useCallback(async () => {
     setShown(null);
+    lock.release(me);
     await tourMark(name, scope);
-  }, [name, scope]);
+  }, [name, scope, me]);
 
-  /** Shows the first step at or after `from` whose target is visible; ends the tour if none is left. */
+  /**
+   * Shows the first step at or after `from` whose target is visible; ends the tour if none is left.
+   * Returns false when another tour is on screen (nothing happened, try again later).
+   */
   const go = useCallback(
     async (from: number) => {
       const { steps: list, win: size } = live.current;
       const rects = await Promise.all(list.map((s) => measure(nodes.current.get(s.target))));
       const i = nextUsable(from, list.length, (n) => !!rects[n] && visible(rects[n]!, size));
-      if (i < 0) await finish();
-      else setShown({ index: i, rect: rects[i]! });
+      if (i < 0) {
+        if (lock.take(me)) await finish();
+        return true;
+      }
+      if (!lock.take(me)) return false;
+      setShown({ index: i, rect: rects[i]! });
+      return true;
     },
-    [finish],
+    [finish, me],
   );
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    tourSeen(name, scope).then((seen) => {
-      if (!cancelled && !seen) timer = setTimeout(() => go(0), START_DELAY_MS);
-    });
+    (async () => {
+      if (await tourSeen(name, scope)) return;
+      await sleep(START_DELAY_MS);
+      for (let n = 0; n < RETRIES && !cancelled; n++) {
+        if (await go(0)) return;
+        await sleep(RETRY_MS);
+      }
+    })();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
   }, [enabled, name, scope, go]);
 
@@ -102,10 +121,11 @@ export function useTour(name: string, steps: TourStep[], enabled = true, scope?:
 
 export type Tour = ReturnType<typeof useTour>;
 
-/** Marks a piece of the screen the tour can point at. `collapsable={false}` keeps it measurable on Android. */
-export function TourTarget({ tour, id, style, children }: { tour: Tour; id: string; style?: StyleProp<ViewStyle>; children: ReactNode }) {
+/** Marks a piece of the screen the tour(s) can point at. `collapsable={false}` keeps it measurable on Android. */
+export function TourTarget({ tour, id, style, children }: { tour: Tour | Tour[]; id: string; style?: StyleProp<ViewStyle>; children: ReactNode }) {
+  const tours = Array.isArray(tour) ? tour : [tour];
   return (
-    <View ref={tour.ref(id)} collapsable={false} style={style}>
+    <View ref={(node) => tours.forEach((t) => t.ref(id)(node))} collapsable={false} style={style}>
       {children}
     </View>
   );

@@ -36,3 +36,19 @@ export function nextUsable(from: number, count: number, usable: (i: number) => b
   for (let i = Math.max(0, from); i < count; i++) if (usable(i)) return i;
   return -1;
 }
+
+/** Only one tour may be on screen at a time: the others wait their turn. */
+export class TourLock {
+  private owner: unknown = null;
+
+  /** True when `who` now holds the lock (or already did). */
+  take(who: unknown): boolean {
+    if (this.owner && this.owner !== who) return false;
+    this.owner = who;
+    return true;
+  }
+
+  release(who: unknown) {
+    if (this.owner === who) this.owner = null;
+  }
+}

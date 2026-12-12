@@ -99,18 +99,26 @@ export default function ChargeScreen() {
   }
 
   const paid = status === "paid";
+  const paidTour = useTour(
+    "comercio-cobro-pagado",
+    [{ target: "paid", title: t("tour.paid.title"), body: t("tour.paid.body") }],
+    paid && mid !== undefined,
+    mid ?? undefined,
+  );
   const value = tab === "puente" ? qr : codi;
   return (
     <Screen>
       <Stack.Screen options={{ title: t("merchant.title") }} />
       {paid ? (
-        <Appear scale={0.96}>
-          <Card tint="green" pad="lg" style={{ alignItems: "center", gap: space.md }}>
-            <SuccessMark />
-            <Title level="display">{mxn(Number(amount))}</Title>
-            <Badge label={`${t("merchant.paid")} · ${paidVia === "codi" ? t("merchant.paid_codi") : t("merchant.paid_wallet")}`} tone="dark" />
-          </Card>
-        </Appear>
+        <TourTarget tour={paidTour} id="paid">
+          <Appear scale={0.96}>
+            <Card tint="green" pad="lg" style={{ alignItems: "center", gap: space.md }}>
+              <SuccessMark />
+              <Title level="display">{mxn(Number(amount))}</Title>
+              <Badge label={`${t("merchant.paid")} · ${paidVia === "codi" ? t("merchant.paid_codi") : t("merchant.paid_wallet")}`} tone="dark" />
+            </Card>
+          </Appear>
+        </TourTarget>
       ) : (
         <Card tint={status === "pending" ? "blue" : "red"} pad="lg">
           <Row>
@@ -186,6 +194,7 @@ export default function ChargeScreen() {
         </Card>
       )}
       {tour.element}
+      {paidTour.element}
     </Screen>
   );
 }
