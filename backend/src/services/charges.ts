@@ -248,6 +248,7 @@ export async function createCodi(
     }
   } catch (err) {
     if (err instanceof PeyError) {
+      console.warn("pey rejected request", JSON.stringify({ status: err.status, type: err.type, message: err.message, kind: i.kind }));
       if (err.status === 400) throw new AppError("errors.pey_rejected", 400, { detail: err.message });
       if (err.status === 429) throw new AppError("errors.pey_busy", 429);
       throw new AppError("errors.pey_unavailable", 502, { detail: err.message });
