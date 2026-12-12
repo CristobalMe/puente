@@ -155,6 +155,7 @@ const messages = {
   "errors.not_found": "No encontrado.",
   "errors.login_failed": "Celular o PIN incorrectos.",
   "errors.too_many_attempts": "Demasiados intentos. Espera 15 minutos.",
+  "errors.rate_limited": "Demasiadas solicitudes. Espera unos minutos.",
   "errors.phone_taken": "Ese celular ya tiene una cuenta. Entra con tu PIN.",
   "errors.phone_required": "Agrega tu celular para recibir el cobro CoDi.",
   "errors.clabe_invalid": "La CLABE no es válida. Revisa los 18 dígitos.",

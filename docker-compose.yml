@@ -5,6 +5,9 @@ x-backend-env: &backend-env
   TEST_DATABASE_URL: postgres://${POSTGRES_USER:-puente}:${POSTGRES_PASSWORD:-puente}@db:5432/${POSTGRES_DB:-puente}_test
   PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
   CORS_ORIGINS: ${CORS_ORIGINS:-*}
+  TRUST_PROXY: ${TRUST_PROXY:-false}
+  RATE_LIMIT: ${RATE_LIMIT:-true}
+  SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
   CHARGE_TTL_S: ${CHARGE_TTL_S:-600}
   PEY_MODE: ${PEY_MODE:-sandbox}
   PEY_API_URL: ${PEY_API_URL:-https://api.pey.mx}
@@ -23,7 +26,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-puente}
       TZ: America/Mexico_City
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # Solo esta máquina: la base no debe quedar abierta a la red (usuario y clave de desarrollo).
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

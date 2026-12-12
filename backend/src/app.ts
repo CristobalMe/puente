@@ -6,6 +6,7 @@ import type { Db } from "./db.js";
 import { AppError, installErrorHandlers } from "./errors.js";
 import { createPey } from "./pey/client.js";
 import type { PeyClient } from "./pey/types.js";
+import { installSecurity } from "./security.js";
 import { healthRoutes } from "./routes/health.js";
 import { merchantRoutes } from "./routes/merchant.js";
 import { payRoutes } from "./routes/pay.js";
@@ -20,8 +21,10 @@ export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient
     logger: cfg.ENVIRONMENT === "test" ? false : cfg.LOG_JSON ? true : { transport: undefined, level: "info" },
     genReqId: () => crypto.randomUUID(),
     bodyLimit: 64 * 1024,
+    trustProxy: cfg.TRUST_PROXY,
   });
   installErrorHandlers(app);
+  installSecurity(app, cfg);
 
   // CORS for the Expo web build. Native apps don't send Origin and are unaffected.
   const allowed = cfg.CORS_ORIGINS.split(",").map((o) => o.trim());
@@ -37,7 +40,7 @@ export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient
     done();
   });
 
-  const ctx: Ctx = { cfg, db, issuer: await loadIssuer(db), pey: overrides.pey ?? createPey(cfg), events: new ChargeEvents() };
+  const ctx: Ctx = { cfg, db, issuer: await loadIssuer(db), pey: overrides.pey ?? createPey(cfg), events: new ChargeEvents(), log: app.log };
 
   // JSON parser that keeps the raw body (webhook signatures are computed over the exact bytes)
   // and accepts empty bodies.

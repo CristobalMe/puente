@@ -49,6 +49,10 @@ async function checkPin(pin: string, stored: string | null) {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+// Checked against when the phone is unknown, so a wrong phone costs the same time as a wrong PIN
+// (otherwise response time reveals which phones have an account).
+const NO_ACCOUNT_HASH = `scrypt$${Buffer.alloc(16).toString("base64")}$${Buffer.alloc(32).toString("base64")}`;
+
 // Brute-force guard for 4–6 digit PINs: 5 failures per phone per 15 minutes.
 const failures = new Map<string, { n: number; until: number }>();
 function guard(phone: string) {
@@ -138,7 +142,8 @@ export async function login(ctx: Ctx, phoneRaw: string, pin: string) {
   const phone = normalizePhone(phoneRaw);
   guard(phone);
   const m = (await ctx.db.query<Merchant & { pin_hash: string | null }>("SELECT * FROM merchants WHERE phone = $1", [phone])).rows[0];
-  if (!m || !(await checkPin(pin, m.pin_hash))) {
+  const pinOk = await checkPin(pin, m?.pin_hash ?? NO_ACCOUNT_HASH);
+  if (!m || !pinOk) {
     fail(phone);
     throw unauthorized("errors.login_failed");
   }
@@ -162,8 +167,9 @@ export async function merchantFromRequest(ctx: Ctx, req: FastifyRequest): Promis
   const m = (
     await ctx.db.query<Merchant>(
       `UPDATE merchant_sessions s SET last_used_at = now() FROM merchants m
-       WHERE s.token_hash = $1 AND m.id = s.merchant_id RETURNING m.*`,
-      [sha256(token)],
+       WHERE s.token_hash = $1 AND m.id = s.merchant_id
+         AND s.last_used_at > now() - make_interval(days => $2::int) RETURNING m.*`,
+      [sha256(token), ctx.cfg.SESSION_TTL_DAYS],
     )
   ).rows[0];
   if (!m) throw unauthorized();

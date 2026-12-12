@@ -17,7 +17,7 @@ import { verifyIssuerJws, WalletSim } from "./wallet-sim.js";
 
 const url = process.env.TEST_DATABASE_URL ?? "postgres://puente:puente@localhost:5432/puente_test";
 const SECRET = `whsec_${Buffer.from("test-secret-test-secret-32bytes!").toString("base64")}`;
-const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test" });
+const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test", RATE_LIMIT: "false" });
 const demo = DEMO_MERCHANTS[0]!;
 
 let app: FastifyInstance;
@@ -130,6 +130,24 @@ describe("onboarding · merchants without API keys", () => {
   it("refuses requests without a session", async () => {
     const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { authorization: "Bearer nope" }, payload: { amount_cents: 1 } });
     expect(res.statusCode).toBe(401);
+  });
+
+  it("answers an unknown phone exactly like a wrong PIN", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: "5588887777", pin: "1234" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBe("errors.login_failed");
+  });
+
+  it("stops honoring a session idle for longer than SESSION_TTL_DAYS", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: DEMO_MERCHANTS[1]!.phone, pin: DEMO_PIN } });
+    const headers = { authorization: `Bearer ${res.json().token}` };
+    expect((await app.inject({ url: "/v1/merchant/me", headers })).statusCode).toBe(200);
+    await db.query("UPDATE merchant_sessions SET last_used_at = now() - interval '31 days'");
+    expect((await app.inject({ url: "/v1/merchant/me", headers })).statusCode).toBe(401);
+    // Put everything back for the tests that follow.
+    await db.query("UPDATE merchant_sessions SET last_used_at = now()");
+    auth = await loginAs(demo.phone);
+    otherAuth = await loginAs(DEMO_MERCHANTS[1]!.phone);
   });
 });
 

@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
 import { requestOrigin } from "../origin.js";
+import { pageCsp } from "../security.js";
 import { getCharge, publicCharge, pushForCharge } from "../services/charges.js";
 import { esc, mxn, page } from "./html.js";
 
@@ -55,7 +56,7 @@ $('form').onsubmit=async(e)=>{
 };
 setInterval(async()=>{const r=await fetch('/p/'+id+'/status');if(r.ok)show((await r.json()).status);},2500);`;
 
-    reply.type("text/html").send(page(`Pagar a ${merchant.name}`, body, script));
+    reply.header("content-security-policy", pageCsp(script)).type("text/html").send(page(`Pagar a ${merchant.name}`, body, script));
   });
 
   app.post("/p/:id/push", async (req) => {
