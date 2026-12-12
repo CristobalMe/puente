@@ -33,3 +33,6 @@ pgdata/
 
 # Deploy leftovers
 .deploy-*.tgz
+
+# CDK
+infra/cdk.out/

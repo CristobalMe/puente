@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
+import { K } from "../ddb.js";
 import { notFound } from "../errors.js";
-import { settlePayment } from "../services/charges.js";
+import { getPaymentRequest, settlePayment } from "../services/charges.js";
+import { getMerchant } from "../services/merchants.js";
 import { esc, mxn, page } from "./html.js";
 
 /**
@@ -15,19 +17,14 @@ export async function sandboxRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get("/sandbox/codi/:ref", async (req, reply) => {
     const { ref } = refParams.parse(req.params);
-    const pr = (
-      await ctx.db.query(
-        `SELECT pr.amount_cents, pr.status, pr.purpose, m.name FROM payment_requests pr
-         JOIN merchants m ON m.id = pr.merchant_id WHERE pr.provider_ref = $1`,
-        [ref],
-      )
-    ).rows[0] as { amount_cents: number; status: string; purpose: string; name: string } | undefined;
+    const pr = await getPaymentRequest(ctx, { providerRef: ref });
     if (!pr) throw notFound("payment_request");
+    const merchant = await getMerchant(ctx, pr.merchant_id);
     const estado = { pending: "Pendiente", paid: "Pagado", rejected: "Rechazado", expired: "Vencido", needs_refund: "Por devolver" }[pr.status] ?? pr.status;
 
     const body = `
 <div class="card dark"><p class="eyebrow">Banco de prueba · CoDi</p>
-<p style="margin:8px 0 0">${esc(pr.name)} te envía un cobro${pr.purpose === "topup" ? " (recarga de saldo)" : ""}</p>
+<p style="margin:8px 0 0">${esc(merchant.name)} te envía un cobro${pr.purpose === "topup" ? " (recarga de saldo)" : ""}</p>
 <h1>${mxn(pr.amount_cents)}</h1><span class="badge b-amber">${esc(estado)}</span></div>
 <form method="post" action="/sandbox/codi/${esc(ref)}/approve"><button class="btn success">Aprobar pago</button></form>
 <form method="post" action="/sandbox/codi/${esc(ref)}/reject"><button class="btn secondary">Rechazar</button></form>
@@ -43,7 +40,15 @@ export async function sandboxRoutes(app: FastifyInstance, ctx: Ctx) {
       const out = await settlePayment(ctx, { providerRef: ref }, `sbx_tx_${randomUUID()}`);
       ok = out.outcome !== "unknown_ref";
     } else {
-      await ctx.db.query("UPDATE payment_requests SET status = 'rejected', settled_at = now() WHERE provider_ref = $1 AND status = 'pending'", [ref]);
+      const pr = await getPaymentRequest(ctx, { providerRef: ref });
+      if (pr) {
+        await ctx.db.update(
+          K.paymentRequest(pr.id),
+          "SET #s = :rejected, settled_at = :at REMOVE GSI1PK, GSI1SK",
+          { ":rejected": "rejected", ":at": new Date().toISOString(), ":pending": "pending" },
+          { names: { "#s": "status" }, condition: "#s = :pending" },
+        );
+      }
     }
     const body = `<div class="card ${ok && action === "approve" ? "green" : "gray"}"><p class="eyebrow">Banco de prueba</p>
 <h1 style="font-size:40px">${action === "approve" ? "Pago enviado" : "Cobro rechazado"}</h1>

@@ -1,9 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Ctx } from "../context.js";
-import { withTx, type Tx } from "../db.js";
 import { decodeJws, p256RawToKey, verifyJws } from "../crypto/jws.js";
+import { GSI, K, type Item } from "../ddb.js";
 import { AppError, conflict, notFound } from "../errors.js";
 import { PeyError } from "../pey/types.js";
+import { getMerchant } from "./merchants.js";
+import { getWallet } from "./wallets.js";
 
 export type Charge = {
   id: string;
@@ -14,9 +16,9 @@ export type Charge = {
   status: "pending" | "paid" | "expired" | "cancelled";
   paid_via: "codi" | "wallet" | null;
   wallet_id: string | null;
-  expires_at: Date;
-  paid_at: Date | null;
-  created_at: Date;
+  expires_at: string;
+  paid_at: string | null;
+  created_at: string;
 };
 
 /** Payload of a `puente.req` JWS: what the client app shows before paying. */
@@ -40,6 +42,7 @@ export type WalletPaymentClaims = {
 };
 
 const nowS = () => Math.floor(Date.now() / 1000);
+const nowIso = () => new Date().toISOString();
 
 export async function createCharge(
   ctx: Ctx,
@@ -49,15 +52,29 @@ export async function createCharge(
   origin = ctx.cfg.PUBLIC_API_URL,
 ) {
   if (merchant.bank_status && merchant.bank_status !== "ACTIVE") throw conflict("errors.bank_not_active", { status: merchant.bank_status });
+  // 128 bits de azar: el nonce no se consulta nunca, solo se compara, así que no necesita unicidad forzada.
   const nonce = randomBytes(16).toString("base64url");
-  const expiresAt = new Date(Date.now() + ctx.cfg.CHARGE_TTL_S * 1000);
-  const charge = (
-    await ctx.db.query<Charge>(
-      `INSERT INTO charges (merchant_id, amount_cents, description, nonce, expires_at)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [merchant.id, amountCents, description ?? null, nonce, expiresAt],
-    )
-  ).rows[0]!;
+  const createdAt = nowIso();
+  const charge: Charge = {
+    id: randomUUID(),
+    merchant_id: merchant.id,
+    amount_cents: amountCents,
+    description: description ?? null,
+    nonce,
+    status: "pending",
+    paid_via: null,
+    wallet_id: null,
+    expires_at: new Date(Date.now() + ctx.cfg.CHARGE_TTL_S * 1000).toISOString(),
+    paid_at: null,
+    created_at: createdAt,
+  };
+  await ctx.db.put({
+    ...K.charge(charge.id),
+    ...charge,
+    // Historial del comercio, del más nuevo al más viejo.
+    GSI1PK: GSI.merchantCharges(merchant.id),
+    GSI1SK: GSI.sort(createdAt, charge.id),
+  });
 
   const claims: ChargeRequestClaims = {
     cid: charge.id,
@@ -65,7 +82,7 @@ export async function createCharge(
     mname: merchant.name,
     amt: charge.amount_cents,
     non: nonce,
-    exp: Math.floor(expiresAt.getTime() / 1000),
+    exp: Math.floor(Date.parse(charge.expires_at) / 1000),
   };
   const request = ctx.issuer.sign("puente.req", claims);
   // One QR for both paths: the path opens the online CoDi page, the #fragment carries the signed
@@ -75,44 +92,44 @@ export async function createCharge(
 }
 
 export function publicCharge(c: Charge) {
-  const expired = c.status === "pending" && c.expires_at.getTime() < Date.now();
+  const expired = c.status === "pending" && Date.parse(c.expires_at) < Date.now();
   return {
     id: c.id,
-    amount_cents: c.amount_cents,
+    amount_cents: Number(c.amount_cents),
     description: c.description,
     status: expired ? "expired" : c.status,
     paid_via: c.paid_via,
-    expires_at: c.expires_at.toISOString(),
-    paid_at: c.paid_at?.toISOString() ?? null,
+    expires_at: c.expires_at,
+    paid_at: c.paid_at,
   };
 }
 
 export async function getCharge(ctx: Ctx, id: string, merchantId?: string) {
-  const c = (
-    await ctx.db.query<Charge>(
-      `SELECT * FROM charges WHERE id = $1 ${merchantId ? "AND merchant_id = $2" : ""}`,
-      merchantId ? [id, merchantId] : [id],
-    )
-  ).rows[0];
-  if (!c) throw notFound("charge");
-  return c;
-}
-
-async function lockPendingCharge(tx: Tx, id: string, merchantId: string) {
-  const c = (await tx.query<Charge>("SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE", [id, merchantId]))
-    .rows[0];
-  if (!c) throw notFound("charge");
-  if (c.status !== "pending") throw conflict("errors.charge_not_pending", { status: c.status });
-  if (c.expires_at.getTime() < Date.now()) {
-    await tx.query("UPDATE charges SET status = 'expired' WHERE id = $1", [id]);
-    throw conflict("errors.charge_expired");
-  }
+  const c = await ctx.db.get<Charge>(K.charge(id));
+  if (!c || (merchantId && c.merchant_id !== merchantId)) throw notFound("charge");
   return c;
 }
 
 /**
+ * El cobro debe seguir vivo. Sin `FOR UPDATE`: quien escriba después repite esta comprobación como
+ * condición de la escritura, así que entre esta lectura y el cobro nadie se cuela.
+ */
+async function assertPending(ctx: Ctx, c: Charge) {
+  if (c.status !== "pending") throw conflict("errors.charge_not_pending", { status: c.status });
+  if (Date.parse(c.expires_at) < Date.now()) {
+    await ctx.db.update(K.charge(c.id), "SET #s = :e", { ":e": "expired" }, { names: { "#s": "status" }, condition: "#s = :p" });
+    throw conflict("errors.charge_expired");
+  }
+}
+
+/**
  * Path B (client offline, merchant online): the merchant scanned the client's signed payment.
- * Everything happens in one transaction, so a wallet can never spend the same pesos twice.
+ * Las cuatro escrituras van en una sola transacción, así que un monedero no puede gastar dos veces
+ * los mismos pesos ni reusar un contador:
+ *   0. saldo      -> solo si sigue siendo el que leímos (y alcanza)
+ *   1. contador   -> solo si ese contador nunca se usó
+ *   2. cobro      -> solo si sigue pendiente
+ *   3. movimiento -> rastro en el libro
  */
 export async function redeemWalletPayment(ctx: Ctx, merchantId: string, chargeId: string, paymentJws: string) {
   let wid: string;
@@ -122,91 +139,110 @@ export async function redeemWalletPayment(ctx: Ctx, merchantId: string, chargeId
     throw new AppError("errors.payment_malformed", 400);
   }
 
-  const result = await withTx(ctx.db, async (tx) => {
-    const wallet = (await tx.query("SELECT id, public_key, status FROM wallets WHERE id = $1", [wid])).rows[0] as
-      | { id: string; public_key: string; status: string }
-      | undefined;
-    if (!wallet) throw new AppError("errors.wallet_unknown", 400);
-    if (wallet.status !== "active") throw new AppError("errors.wallet_revoked", 403);
+  const wallet = await getWallet(ctx, wid);
+  if (!wallet) throw new AppError("errors.wallet_unknown", 400);
+  if (wallet.status !== "active") throw new AppError("errors.wallet_revoked", 403);
 
-    let p: WalletPaymentClaims;
-    try {
-      p = verifyJws<WalletPaymentClaims>(paymentJws, p256RawToKey(wallet.public_key), "puente.pay").payload;
-    } catch {
-      throw new AppError("errors.payment_bad_signature", 400);
+  let p: WalletPaymentClaims;
+  try {
+    p = verifyJws<WalletPaymentClaims>(paymentJws, p256RawToKey(wallet.public_key), "puente.pay").payload;
+  } catch {
+    throw new AppError("errors.payment_bad_signature", 400);
+  }
+  if ((p.wid !== undefined && p.wid !== wallet.id) || p.cid !== chargeId) throw new AppError("errors.payment_mismatch", 400);
+
+  const charge = await getCharge(ctx, chargeId, merchantId);
+  await assertPending(ctx, charge);
+  if (p.non !== charge.nonce || p.amt !== Number(charge.amount_cents)) throw new AppError("errors.payment_mismatch", 400);
+  const amount = Number(charge.amount_cents);
+
+  // Reintentos solo por carrera (otro cobro del mismo monedero entre la lectura y la escritura).
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const balKey = K.balance(wallet.id, merchantId);
+    const current = Number((await ctx.db.get<{ balance_cents: number }>(balKey))?.balance_cents ?? 0);
+    if (current < amount) throw conflict("errors.insufficient_balance");
+    const next = current - amount;
+    const at = nowIso();
+
+    const out = await ctx.db.transact([
+      ctx.db.tx.update(balKey, "SET balance_cents = :next, updated_at = :at", { ":next": next, ":cur": current, ":at": at }, {
+        condition: "balance_cents = :cur",
+      }),
+      ctx.db.tx.put(
+        { ...K.counter(wallet.id, p.ctr), charge_id: charge.id, counter: p.ctr, jws: paymentJws, created_at: at },
+        "attribute_not_exists(PK)",
+      ),
+      ctx.db.tx.update(
+        K.charge(charge.id),
+        "SET #s = :paid, paid_via = :via, wallet_id = :wid, paid_at = :at, GSI2PK = :g2pk, GSI2SK = :g2sk",
+        {
+          ":paid": "paid",
+          ":via": "wallet",
+          ":wid": wallet.id,
+          ":at": at,
+          ":pending": "pending",
+          ":now": at,
+          ":g2pk": GSI.walletCharges(wallet.id),
+          ":g2sk": GSI.sort(at, charge.id),
+        },
+        { names: { "#s": "status" }, condition: "#s = :pending AND expires_at > :now" },
+      ),
+      ctx.db.tx.put({
+        ...K.ledger(wallet.id, at, randomBytes(4).toString("hex")),
+        merchant_id: merchantId,
+        kind: "spend",
+        amount_cents: -amount,
+        charge_id: charge.id,
+        created_at: at,
+      }),
+    ]);
+
+    if (out.ok) {
+      const receipt = ctx.issuer.sign("puente.rcpt", {
+        cid: charge.id,
+        wid: wallet.id,
+        mid: merchantId,
+        amt: amount,
+        bal: next,
+        ctr: p.ctr,
+        iat: nowS(),
+      });
+      return { receipt, balance_cents: next };
     }
-    if ((p.wid !== undefined && p.wid !== wallet.id) || p.cid !== chargeId) throw new AppError("errors.payment_mismatch", 400);
-
-    const charge = await lockPendingCharge(tx, chargeId, merchantId);
-    if (p.non !== charge.nonce || p.amt !== charge.amount_cents) throw new AppError("errors.payment_mismatch", 400);
-
-    const bal = (
-      await tx.query(
-        `UPDATE wallet_balances SET balance_cents = balance_cents - $3, updated_at = now()
-         WHERE wallet_id = $1 AND merchant_id = $2 AND balance_cents >= $3
-         RETURNING balance_cents`,
-        [wallet.id, merchantId, charge.amount_cents],
-      )
-    ).rows[0] as { balance_cents: number } | undefined;
-    if (!bal) throw conflict("errors.insufficient_balance");
-
-    try {
-      await tx.query("INSERT INTO wallet_payments (wallet_id, charge_id, counter, jws) VALUES ($1, $2, $3, $4)", [
-        wallet.id,
-        charge.id,
-        p.ctr,
-        paymentJws,
-      ]);
-    } catch (err) {
-      if ((err as { code?: string }).code === "23505") throw conflict("errors.counter_reused");
-      throw err;
+    if (out.failed.includes(1)) throw conflict("errors.counter_reused");
+    if (out.failed.includes(2)) {
+      // El cobro dejó de estar pendiente mientras tanto (lo pagó CoDi, o venció).
+      await assertPending(ctx, await getCharge(ctx, chargeId, merchantId));
+      throw conflict("errors.charge_not_pending");
     }
-    await tx.query(
-      `INSERT INTO ledger_entries (wallet_id, merchant_id, kind, amount_cents, charge_id) VALUES ($1, $2, 'spend', $3, $4)`,
-      [wallet.id, merchantId, -charge.amount_cents, charge.id],
-    );
-    await tx.query(
-      `UPDATE charges SET status = 'paid', paid_via = 'wallet', wallet_id = $2, paid_at = now() WHERE id = $1`,
-      [charge.id, wallet.id],
-    );
-
-    const receipt = ctx.issuer.sign("puente.rcpt", {
-      cid: charge.id,
-      wid: wallet.id,
-      mid: merchantId,
-      amt: charge.amount_cents,
-      bal: bal.balance_cents,
-      ctr: p.ctr,
-      iat: nowS(),
-    });
-    return { receipt, balance_cents: bal.balance_cents };
-  });
-
-  ctx.events.publish({ chargeId, status: "paid", paidVia: "wallet" });
-  return result;
+    // Falló (0): el saldo cambió. Se vuelve a leer y se reintenta.
+  }
+  throw conflict("errors.insufficient_balance");
 }
 
-type PayRequestRow = {
+type PaymentRequest = {
   id: string;
   merchant_id: string;
   purpose: "charge" | "topup";
   kind: "qr" | "push";
   charge_id: string | null;
   wallet_id: string | null;
+  topup_id: string | null;
   amount_cents: number;
   provider_ref: string;
-  status: string;
-  created_at: Date;
+  qr_string: string | null;
+  pay_url: string | null;
+  status: "pending" | "paid" | "rejected" | "expired" | "needs_refund";
+  transaction_id: string | null;
+  created_at: string;
 };
 
-async function chargeMerchant(ctx: Ctx, merchantId: string) {
-  const m = (await ctx.db.query("SELECT name, bank_account_id, bank_status FROM merchants WHERE id = $1", [merchantId])).rows[0] as {
-    name: string;
-    bank_account_id: string | null;
-    bank_status: string;
-  };
-  if (m.bank_status !== "ACTIVE") throw conflict("errors.bank_not_active", { status: m.bank_status });
-  return m;
+export async function getPaymentRequest(ctx: Ctx, ref: { paymentRequestId?: string; providerRef?: string }) {
+  let id = ref.paymentRequestId;
+  if (!id && ref.providerRef) {
+    id = (await ctx.db.get<{ payment_request_id: string }>(K.providerRef(ref.providerRef)))?.payment_request_id;
+  }
+  return id ? await ctx.db.get<PaymentRequest>(K.paymentRequest(id)) : undefined;
 }
 
 /**
@@ -221,14 +257,16 @@ export async function createCodi(
     purpose: "charge" | "topup";
     chargeId?: string;
     walletId?: string;
+    topupId?: string;
     amountCents: number;
     concept: string;
     phone?: string;
     origin?: string;
   },
 ) {
-  const m = await chargeMerchant(ctx, i.merchantId);
-  const id = (await ctx.db.query("SELECT gen_random_uuid() AS id")).rows[0].id as string;
+  const m = await getMerchant(ctx, i.merchantId);
+  if (m.bank_status !== "ACTIVE") throw conflict("errors.bank_not_active", { status: m.bank_status });
+  const id = randomUUID();
   const base = {
     amountCents: i.amountCents,
     concept: i.concept || m.name,
@@ -255,15 +293,38 @@ export async function createCodi(
       if (err.status === 400 && /no est[aá] registrado en banxico/i.test(err.message)) throw new AppError("errors.codi_not_registered", 400);
       if (err.status === 400) throw new AppError("errors.pey_rejected", 400, { detail: err.message });
       if (err.status === 429) throw new AppError("errors.pey_busy", 429);
+      if (err.status === 401 || err.status === 403) throw new AppError("errors.pey_unauthorized", 502);
       throw new AppError("errors.pey_unavailable", 502, { detail: err.message });
     }
     throw err;
   }
-  await ctx.db.query(
-    `INSERT INTO payment_requests (id, merchant_id, purpose, kind, charge_id, wallet_id, amount_cents, provider_ref, qr_string, pay_url)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [id, i.merchantId, i.purpose, i.kind, i.chargeId ?? null, i.walletId ?? null, i.amountCents, providerRef, qrString, sandboxUrl ?? null],
-  );
+  const createdAt = nowIso();
+  const pr: Item = {
+    ...K.paymentRequest(id),
+    id,
+    merchant_id: i.merchantId,
+    purpose: i.purpose,
+    kind: i.kind,
+    charge_id: i.chargeId ?? null,
+    wallet_id: i.walletId ?? null,
+    topup_id: i.topupId ?? null,
+    amount_cents: i.amountCents,
+    provider_ref: providerRef,
+    qr_string: qrString,
+    pay_url: sandboxUrl ?? null,
+    status: "pending",
+    transaction_id: null,
+    created_at: createdAt,
+    // Índice ralo: el poller solo recorre lo que sigue pendiente (ver pollOnce).
+    GSI1PK: GSI.pendingRequests,
+    GSI1SK: GSI.sort(createdAt, id),
+    ...(i.chargeId ? { GSI2PK: GSI.chargeRequests(i.chargeId), GSI2SK: GSI.sort(createdAt, id) } : {}),
+  };
+  // El puntero por provider_ref es lo que deja al webhook de pey encontrar la solicitud por su id de pey.
+  await ctx.db.transact([
+    ctx.db.tx.put(pr, "attribute_not_exists(PK)"),
+    ctx.db.tx.put({ ...K.providerRef(providerRef), payment_request_id: id }, "attribute_not_exists(PK)"),
+  ]);
   return { payment_request_id: id, qr_string: qrString, sandbox_url: sandboxUrl ?? null };
 }
 
@@ -278,9 +339,16 @@ async function pendingCharge(ctx: Ctx, chargeId: string, merchantId?: string) {
 export async function codiQrForCharge(ctx: Ctx, merchantId: string, chargeId: string, origin?: string) {
   const charge = await pendingCharge(ctx, chargeId, merchantId);
   const existing = (
-    await ctx.db.query("SELECT id, qr_string FROM payment_requests WHERE charge_id = $1 AND kind = 'qr' AND status = 'pending' LIMIT 1", [chargeId])
-  ).rows[0] as { id: string; qr_string: string } | undefined;
-  if (existing && (!origin || ctx.pey.mode === "live" || existing.qr_string.startsWith(origin))) {
+    await ctx.db.query<PaymentRequest>({
+      index: "GSI2",
+      pk: GSI.chargeRequests(chargeId),
+      filter: "#s = :pending AND kind = :qr",
+      names: { "#s": "status" },
+      values: { ":pending": "pending", ":qr": "qr" },
+      limit: 1,
+    })
+  )[0];
+  if (existing?.qr_string && (!origin || ctx.pey.mode === "live" || existing.qr_string.startsWith(origin))) {
     return { payment_request_id: existing.id, qr_string: existing.qr_string };
   }
   const out = await createCodi(ctx, {
@@ -288,7 +356,7 @@ export async function codiQrForCharge(ctx: Ctx, merchantId: string, chargeId: st
     merchantId: charge.merchant_id,
     purpose: "charge",
     chargeId,
-    amountCents: charge.amount_cents,
+    amountCents: Number(charge.amount_cents),
     concept: charge.description ?? "",
     origin,
   });
@@ -304,16 +372,29 @@ export async function pushForCharge(ctx: Ctx, chargeId: string, phone: string, o
     purpose: "charge",
     chargeId,
     walletId,
-    amountCents: charge.amount_cents,
+    amountCents: Number(charge.amount_cents),
     concept: charge.description ?? "",
     phone,
     origin,
   });
 }
 
+/** Una solicitud CoDi liquidada sale del índice ralo de pendientes. */
+const SETTLE_PR = "SET #s = :s, transaction_id = :tx, settled_at = :at REMOVE GSI1PK, GSI1SK";
+
+async function closePaymentRequest(ctx: Ctx, id: string, status: "needs_refund" | "rejected" | "expired", transactionId?: string) {
+  await ctx.db.update(
+    K.paymentRequest(id),
+    SETTLE_PR,
+    { ":s": status, ":tx": transactionId ?? null, ":at": nowIso(), ":pending": "pending" },
+    { names: { "#s": "status" }, condition: "#s = :pending" },
+  );
+}
+
 /**
  * Marks a CoDi request paid. Called by the webhook, the poller and the sandbox bank; idempotent
- * (a payment_request settles once, and a pey transactionId is accepted once).
+ * (a payment_request settles once, and a pey transactionId is accepted once: el puntero PTX# no
+ * admite dos dueños).
  * - topup  -> credits the wallet balance at that merchant
  * - charge -> marks the charge paid via CoDi; if the wallet already paid it, flags a refund
  */
@@ -322,52 +403,79 @@ export async function settlePayment(
   ref: { paymentRequestId?: string; providerRef?: string },
   transactionId: string,
   amountCents?: number,
-) {
-  const out = await withTx(ctx.db, async (tx) => {
-    const pr = (
-      await tx.query<PayRequestRow>(
-        `SELECT * FROM payment_requests WHERE ${ref.paymentRequestId ? "id = $1" : "provider_ref = $1"} FOR UPDATE`,
-        [ref.paymentRequestId ?? ref.providerRef],
-      )
-    ).rows[0];
-    if (!pr) return { outcome: "unknown_ref" as const };
-    if (pr.status !== "pending") return { outcome: "already_settled" as const };
-    if (amountCents !== undefined && amountCents !== pr.amount_cents) {
-      await tx.query("UPDATE payment_requests SET status = 'needs_refund', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
-      return { outcome: "amount_mismatch" as const };
-    }
-    const dupe = await tx.query("SELECT 1 FROM payment_requests WHERE transaction_id = $1", [transactionId]);
-    if (dupe.rowCount) return { outcome: "duplicate" as const };
+): Promise<{ outcome: string; chargeId?: string }> {
+  const pr = await getPaymentRequest(ctx, ref);
+  if (!pr) return { outcome: "unknown_ref" };
+  if (pr.status !== "pending") return { outcome: "already_settled" };
+  const amount = Number(pr.amount_cents);
+  if (amountCents !== undefined && amountCents !== amount) {
+    // Pagaron otra cantidad: el dinero ya se movió, así que queda marcado para devolver a mano.
+    await closePaymentRequest(ctx, pr.id, "needs_refund", transactionId);
+    return { outcome: "amount_mismatch" };
+  }
 
-    if (pr.purpose === "topup") {
-      await tx.query(
-        `INSERT INTO wallet_balances (wallet_id, merchant_id, balance_cents) VALUES ($1, $2, $3)
-         ON CONFLICT (wallet_id, merchant_id) DO UPDATE SET balance_cents = wallet_balances.balance_cents + EXCLUDED.balance_cents, updated_at = now()`,
-        [pr.wallet_id, pr.merchant_id, pr.amount_cents],
-      );
-      await tx.query(
-        `INSERT INTO ledger_entries (wallet_id, merchant_id, kind, amount_cents, payment_request_id) VALUES ($1, $2, 'topup', $3, $4)`,
-        [pr.wallet_id, pr.merchant_id, pr.amount_cents, pr.id],
-      );
-      await tx.query("UPDATE payment_requests SET status = 'paid', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
-      await tx.query("UPDATE topup_requests SET status = 'paid', paid_at = now() WHERE payment_request_id = $1", [pr.id]);
-      return { outcome: "topup_credited" as const };
-    }
-
-    const updated = await tx.query(
-      `UPDATE charges SET status = 'paid', paid_via = 'codi', paid_at = now() WHERE id = $1 AND status = 'pending' RETURNING id`,
-      [pr.charge_id],
-    );
-    if (updated.rowCount === 0) {
-      // Paid twice (wallet won the race, or the charge was cancelled). Money moved, so it must go back.
-      await tx.query("UPDATE payment_requests SET status = 'needs_refund', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
-      return { outcome: "needs_refund" as const };
-    }
-    // Other open CoDi requests for this charge (e.g. the QR when the push won) can no longer be paid by us.
-    await tx.query("UPDATE payment_requests SET status = 'paid', transaction_id = $2, settled_at = now() WHERE id = $1", [pr.id, transactionId]);
-    return { outcome: "charge_paid" as const, chargeId: pr.charge_id! };
+  const at = nowIso();
+  const paidPr = ctx.db.tx.update(K.paymentRequest(pr.id), SETTLE_PR, { ":s": "paid", ":tx": transactionId, ":at": at, ":pending": "pending" }, {
+    names: { "#s": "status" },
+    condition: "#s = :pending",
   });
+  // Un transactionId de pey se acepta una sola vez, venga del webhook, del poller o del sandbox.
+  const txPointer = ctx.db.tx.put({ ...K.peyTx(transactionId), payment_request_id: pr.id, created_at: at }, "attribute_not_exists(PK)");
 
-  if (out.outcome === "charge_paid") ctx.events.publish({ chargeId: out.chargeId, status: "paid", paidVia: "codi" });
-  return out;
+  if (pr.purpose === "topup") {
+    const credit = ctx.db.tx.update(
+      K.balance(pr.wallet_id!, pr.merchant_id),
+      "ADD balance_cents :amt SET updated_at = :at",
+      { ":amt": amount, ":at": at },
+    );
+    const ledger = ctx.db.tx.put({
+      ...K.ledger(pr.wallet_id!, at, randomBytes(4).toString("hex")),
+      merchant_id: pr.merchant_id,
+      kind: "topup",
+      amount_cents: amount,
+      payment_request_id: pr.id,
+      created_at: at,
+    });
+    const items = [paidPr, txPointer, credit, ledger];
+    if (pr.topup_id) {
+      items.push(
+        ctx.db.tx.update(K.topup(pr.topup_id), "SET #s = :paid, paid_at = :at", { ":paid": "paid", ":at": at }, {
+          names: { "#s": "status" },
+          condition: "attribute_exists(PK)",
+        }),
+      );
+    }
+    let out = await ctx.db.transact(items);
+    // La recarga desapareció (imposible salvo borrado manual): se abona igual y queda en el log.
+    if (!out.ok && out.failed.length === 1 && out.failed[0] === 4) {
+      ctx.log.warn({ pr: pr.id, topup: pr.topup_id }, "topup item missing; crediting balance anyway");
+      out = await ctx.db.transact(items.slice(0, 4));
+    }
+    if (!out.ok) return { outcome: out.failed.includes(1) ? "duplicate" : "already_settled" };
+    return { outcome: "topup_credited" };
+  }
+
+  const charge = await ctx.db.get<Charge>(K.charge(pr.charge_id!));
+  if (!charge) return { outcome: "unknown_ref" };
+  const paidCharge = ctx.db.tx.update(
+    K.charge(charge.id),
+    // El monedero que pagó con datos queda anotado en el cobro: así sale en su historial.
+    `SET #s = :paid, paid_via = :via, paid_at = :at${pr.wallet_id ? ", wallet_id = :wid, GSI2PK = :g2pk, GSI2SK = :g2sk" : ""}`,
+    {
+      ":paid": "paid",
+      ":via": "codi",
+      ":at": at,
+      ":pending": "pending",
+      ...(pr.wallet_id ? { ":wid": pr.wallet_id, ":g2pk": GSI.walletCharges(pr.wallet_id), ":g2sk": GSI.sort(at, charge.id) } : {}),
+    },
+    { names: { "#s": "status" }, condition: "#s = :pending" },
+  );
+
+  const out = await ctx.db.transact([paidCharge, paidPr, txPointer]);
+  if (out.ok) return { outcome: "charge_paid", chargeId: charge.id };
+  if (out.failed.includes(2)) return { outcome: "duplicate" };
+  if (out.failed.includes(1)) return { outcome: "already_settled" };
+  // Paid twice (wallet won the race, or the charge was cancelled). Money moved, so it must go back.
+  await closePaymentRequest(ctx, pr.id, "needs_refund", transactionId);
+  return { outcome: "needs_refund" };
 }

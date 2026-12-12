@@ -1,13 +1,17 @@
 /**
  * Merchant accounts without API keys: phone + PIN, and the merchant's own CLABE registered in pey
  * as a bank account, so every CoDi payment lands directly in the merchant's account.
+ *
+ * Unicidad del celular y del slug: items "puntero" escritos en la misma transacción que el perfil
+ * (ver src/ddb.ts). Dos altas simultáneas con el mismo celular: solo una gana.
  */
-import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import type { FastifyRequest } from "fastify";
 import { readSessionCookie } from "../session-cookie.js";
 import type { Ctx } from "../context.js";
-import { AppError, conflict, unauthorized } from "../errors.js";
+import { K, type Item } from "../ddb.js";
+import { AppError, conflict, notFound, unauthorized } from "../errors.js";
 import { PeyError, type BankEntity } from "../pey/types.js";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
@@ -24,6 +28,8 @@ export type Merchant = {
   bank_status: "NONE" | "PENDING" | "PROCESSING" | "ACTIVE" | "ERROR";
   bank_error: string | null;
 };
+
+type MerchantItem = Merchant & { pin_hash?: string | null; created_at: string };
 
 export const normalizePhone = (p: string) => p.replace(/\D/g, "").slice(-10);
 
@@ -54,16 +60,22 @@ async function checkPin(pin: string, stored: string | null) {
 // (otherwise response time reveals which phones have an account).
 const NO_ACCOUNT_HASH = `scrypt$${Buffer.alloc(16).toString("base64")}$${Buffer.alloc(32).toString("base64")}`;
 
-// Brute-force guard for 4–6 digit PINs: 5 failures per phone per 15 minutes.
-const failures = new Map<string, { n: number; until: number }>();
-function guard(phone: string) {
-  const f = failures.get(phone);
-  if (f && f.until > Date.now() && f.n >= 5) throw new AppError("errors.too_many_attempts", 429);
+// Brute-force guard for 4–6 digit PINs: 5 failures per phone per 15 minutes. Vive en DynamoDB, no en
+// memoria: con Lambda cada intento puede caer en un proceso distinto y un contador local no serviría.
+const PIN_MAX = 5;
+const PIN_WINDOW_MS = 15 * 60_000;
+const pinFailKey = (phone: string) => ({ PK: `PINFAIL#${phone}`, SK: "COUNT" });
+
+async function guard(ctx: Ctx, phone: string) {
+  const f = await ctx.db.get<{ n: number; until: number }>(pinFailKey(phone));
+  if (f && f.until > Date.now() && f.n >= PIN_MAX) throw new AppError("errors.too_many_attempts", 429);
+  return f;
 }
-function fail(phone: string) {
-  const f = failures.get(phone);
+
+async function fail(ctx: Ctx, phone: string, f: { n: number; until: number } | undefined) {
   const fresh = !f || f.until < Date.now();
-  failures.set(phone, { n: fresh ? 1 : f!.n + 1, until: fresh ? Date.now() + 15 * 60_000 : f!.until });
+  const until = fresh ? Date.now() + PIN_WINDOW_MS : f!.until;
+  await ctx.db.put({ ...pinFailKey(phone), n: fresh ? 1 : f!.n + 1, until, ttl: Math.ceil(until / 1000) + 60 });
 }
 
 function slugify(name: string) {
@@ -77,9 +89,17 @@ function slugify(name: string) {
   return `${base || "comercio"}-${randomBytes(2).toString("hex")}`;
 }
 
+/** El item de sesión caduca solo: DynamoDB TTL borra lo que ya no vale. */
 async function newSession(ctx: Ctx, merchantId: string) {
   const token = randomBytes(32).toString("base64url");
-  await ctx.db.query("INSERT INTO merchant_sessions (token_hash, merchant_id) VALUES ($1, $2)", [sha256(token), merchantId]);
+  const now = new Date().toISOString();
+  await ctx.db.put({
+    ...K.session(sha256(token)),
+    merchant_id: merchantId,
+    created_at: now,
+    last_used_at: now,
+    ttl: Math.ceil(Date.now() / 1000) + ctx.cfg.SESSION_TTL_DAYS * 86_400,
+  });
   return token;
 }
 
@@ -97,6 +117,17 @@ export function publicMerchant(m: Merchant) {
   };
 }
 
+/** Lo que va en el item del comercio (y sus punteros de unicidad). */
+export function merchantItem(m: MerchantItem): Item {
+  return {
+    ...K.merchant(m.id),
+    ...m,
+    // Lista de comercios ordenada por nombre (GET /v1/merchants).
+    GSI1PK: "MERCHANTS",
+    GSI1SK: `${m.name.toLowerCase()}#${m.id}`,
+  };
+}
+
 function peyToAppError(err: unknown): never {
   if (err instanceof PeyError) {
     if (err.status === 400) throw new AppError("errors.bank_rejected", 400, { detail: err.message });
@@ -106,14 +137,29 @@ function peyToAppError(err: unknown): never {
   throw err;
 }
 
+export async function getMerchant(ctx: Ctx, id: string): Promise<MerchantItem> {
+  const m = await ctx.db.get<MerchantItem>(K.merchant(id));
+  if (!m) throw notFound("merchant");
+  return m;
+}
+
+export async function merchantByPhone(ctx: Ctx, phone: string): Promise<MerchantItem | undefined> {
+  const p = await ctx.db.get<{ merchant_id: string }>(K.merchantPhone(phone));
+  return p ? await ctx.db.get<MerchantItem>(K.merchant(p.merchant_id)) : undefined;
+}
+
+export async function merchantBySlug(ctx: Ctx, slug: string): Promise<MerchantItem | undefined> {
+  const p = await ctx.db.get<{ merchant_id: string }>(K.merchantSlug(slug));
+  return p ? await ctx.db.get<MerchantItem>(K.merchant(p.merchant_id)) : undefined;
+}
+
 export async function signup(
   ctx: Ctx,
   i: { business_name: string; phone: string; pin: string; owner_name: string; clabe: string; entity: BankEntity; tax_id?: string },
 ) {
   const phone = normalizePhone(i.phone);
   if (!isValidClabe(i.clabe)) throw new AppError("errors.clabe_invalid", 422);
-  const taken = await ctx.db.query("SELECT 1 FROM merchants WHERE phone = $1", [phone]);
-  if (taken.rowCount) throw conflict("errors.phone_taken");
+  if (await ctx.db.get(K.merchantPhone(phone))) throw conflict("errors.phone_taken");
 
   // Register the payout account in pey first: if pey refuses the CLABE, no half-created merchant is left behind.
   let bank: { id: string; status: string };
@@ -129,32 +175,45 @@ export async function signup(
     peyToAppError(err);
   }
 
-  const m = (
-    await ctx.db.query<Merchant>(
-      `INSERT INTO merchants (name, slug, phone, pin_hash, owner_name, entity, tax_id, clabe_last4, bank_account_id, bank_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-      [i.business_name, slugify(i.business_name), phone, await hashPin(i.pin), i.owner_name, i.entity, i.tax_id ?? null, i.clabe.slice(-4), bank.id, bank.status],
-    )
-  ).rows[0]!;
+  const m: MerchantItem = {
+    id: randomUUID(),
+    name: i.business_name,
+    slug: slugify(i.business_name),
+    phone,
+    pin_hash: await hashPin(i.pin),
+    owner_name: i.owner_name,
+    clabe_last4: i.clabe.slice(-4),
+    bank_account_id: bank.id,
+    bank_status: bank.status as Merchant["bank_status"],
+    bank_error: null,
+    created_at: new Date().toISOString(),
+  };
+  const out = await ctx.db.transact([
+    ctx.db.tx.put({ ...merchantItem(m), entity: i.entity, tax_id: i.tax_id ?? null }, "attribute_not_exists(PK)"),
+    ctx.db.tx.put({ ...K.merchantPhone(phone), merchant_id: m.id }, "attribute_not_exists(PK)"),
+    ctx.db.tx.put({ ...K.merchantSlug(m.slug), merchant_id: m.id }, "attribute_not_exists(PK)"),
+  ]);
+  // Solo el puntero del celular puede chocar de verdad (el id y el slug llevan azar).
+  if (!out.ok) throw conflict("errors.phone_taken");
   return { token: await newSession(ctx, m.id), merchant: publicMerchant(m) };
 }
 
 export async function login(ctx: Ctx, phoneRaw: string, pin: string) {
   const phone = normalizePhone(phoneRaw);
-  guard(phone);
-  const m = (await ctx.db.query<Merchant & { pin_hash: string | null }>("SELECT * FROM merchants WHERE phone = $1", [phone])).rows[0];
+  const failures = await guard(ctx, phone);
+  const m = await merchantByPhone(ctx, phone);
   const pinOk = await checkPin(pin, m?.pin_hash ?? NO_ACCOUNT_HASH);
   if (!m || !pinOk) {
-    fail(phone);
+    await fail(ctx, phone, failures);
     throw unauthorized("errors.login_failed");
   }
-  failures.delete(phone);
+  if (failures) await ctx.db.delete(pinFailKey(phone));
   return { token: await newSession(ctx, m.id), merchant: publicMerchant(m) };
 }
 
 export async function logout(ctx: Ctx, req: FastifyRequest) {
   const { token } = sessionToken(ctx, req);
-  if (token) await ctx.db.query("DELETE FROM merchant_sessions WHERE token_hash = $1", [sha256(token)]);
+  if (token) await ctx.db.delete(K.session(sha256(token)));
 }
 
 /** Native apps send a Bearer token; browsers send the HttpOnly session cookie. A Bearer token wins. */
@@ -165,41 +224,46 @@ function sessionToken(ctx: Ctx, req: FastifyRequest) {
   return { token: readSessionCookie(ctx.cfg, req), viaCookie: true };
 }
 
-export async function merchantFromRequest(ctx: Ctx, req: FastifyRequest): Promise<Merchant> {
+// `last_used_at` solo se reescribe cuando ya envejeció: así una pantalla que consulta cada 2 s no
+// cuesta una escritura por consulta (el TTL del item se mueve con ella).
+const SESSION_TOUCH_MS = 60 * 60_000;
+
+export async function merchantFromRequest(ctx: Ctx, req: FastifyRequest): Promise<MerchantItem> {
   const { token, viaCookie } = sessionToken(ctx, req);
   if (!token) throw unauthorized();
   // Cookies ride along on requests a hostile page can trigger; a custom header cannot be forged cross-site.
   if (viaCookie && !["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers["x-puente-csrf"] !== "1") {
     throw new AppError("errors.csrf", 403);
   }
-  const m = (
-    await ctx.db.query<Merchant>(
-      `UPDATE merchant_sessions s SET last_used_at = now() FROM merchants m
-       WHERE s.token_hash = $1 AND m.id = s.merchant_id
-         AND s.last_used_at > now() - make_interval(days => $2::int) RETURNING m.*`,
-      [sha256(token), ctx.cfg.SESSION_TTL_DAYS],
-    )
-  ).rows[0];
+  const key = K.session(sha256(token));
+  const s = await ctx.db.get<{ merchant_id: string; last_used_at: string }>(key);
+  const ttlMs = ctx.cfg.SESSION_TTL_DAYS * 86_400_000;
+  if (!s || Date.parse(s.last_used_at) < Date.now() - ttlMs) throw unauthorized();
+  if (Date.parse(s.last_used_at) < Date.now() - SESSION_TOUCH_MS) {
+    await ctx.db.update(key, "SET last_used_at = :now, #ttl = :ttl", {
+      ":now": new Date().toISOString(),
+      ":ttl": Math.ceil((Date.now() + ttlMs) / 1000),
+    }, { names: { "#ttl": "ttl" }, condition: "attribute_exists(PK)" });
+  }
+  const m = await ctx.db.get<MerchantItem>(K.merchant(s.merchant_id));
   if (!m) throw unauthorized();
   return m;
 }
 
 /** While pey is still activating the CLABE for CoDi, ask pey again (at most every 20 s per merchant). */
-const lastCheck = new Map<string, number>();
-export async function refreshBankStatus(ctx: Ctx, m: Merchant): Promise<Merchant> {
+export async function refreshBankStatus(ctx: Ctx, m: MerchantItem): Promise<MerchantItem> {
   if (!m.bank_account_id || m.bank_status === "ACTIVE") return m;
-  if ((lastCheck.get(m.id) ?? 0) > Date.now() - 20_000) return m;
-  lastCheck.set(m.id, Date.now());
+  const checkedAt = Date.parse((m as Item).bank_checked_at ?? 0) || 0;
+  if (checkedAt > Date.now() - 20_000) return m;
   try {
     const b = await ctx.pey.getBankAccount(m.bank_account_id);
-    const updated = (
-      await ctx.db.query<Merchant>("UPDATE merchants SET bank_status = $2, bank_error = $3 WHERE id = $1 RETURNING *", [
-        m.id,
-        b.status,
-        b.errorMessage ?? null,
-      ])
-    ).rows[0]!;
-    return updated;
+    const updated = await ctx.db.update<MerchantItem>(
+      K.merchant(m.id),
+      "SET bank_status = :s, bank_error = :e, bank_checked_at = :at",
+      { ":s": b.status, ":e": b.errorMessage ?? null, ":at": new Date().toISOString() },
+      { condition: "attribute_exists(PK)" },
+    );
+    return updated ?? m;
   } catch {
     return m;
   }

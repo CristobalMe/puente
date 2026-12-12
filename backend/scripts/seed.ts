@@ -4,7 +4,8 @@
  */
 import { randomBytes, scryptSync } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import pg from "pg";
+import { createDdb, K, type Ddb } from "../src/ddb.js";
+import { merchantItem } from "../src/services/merchants.js";
 
 export const DEMO_PIN = "1234";
 export const DEMO_MERCHANTS = [
@@ -17,23 +18,30 @@ const pinHash = (pin: string) => {
   return `scrypt$${salt.toString("base64")}$${scryptSync(pin, salt, 32).toString("base64")}`;
 };
 
-export async function seed(url: string, log = console.log) {
-  const client = new pg.Client({ connectionString: url });
-  await client.connect();
-  try {
-    for (const m of DEMO_MERCHANTS) {
-      await client.query(
-        `INSERT INTO merchants (slug, name, phone, pin_hash, owner_name, entity, clabe_last4, bank_account_id, bank_status, api_key_hash)
-         VALUES ($1, $2, $3, $4, $5, 'PERSON', '0000', $6, 'ACTIVE', NULL)
-         ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone, pin_hash = EXCLUDED.pin_hash,
-           owner_name = EXCLUDED.owner_name, bank_status = 'ACTIVE', api_key_hash = NULL,
-           bank_account_id = COALESCE(merchants.bank_account_id, EXCLUDED.bank_account_id)`,
-        [m.slug, m.name, m.phone, pinHash(DEMO_PIN), m.owner, `sbx_bank_${m.slug}`],
-      );
-      log(`demo merchant ${m.name}: celular ${m.phone}, PIN ${DEMO_PIN}`);
-    }
-  } finally {
-    await client.end();
+/** El id del comercio demo se deriva del slug, así que volver a sembrar actualiza en vez de duplicar. */
+export const demoId = (slug: string) => `00000000-0000-4000-8000-${Buffer.from(slug).toString("hex").slice(0, 12).padEnd(12, "0")}`;
+
+export async function seed(db: Ddb, log = console.log) {
+  for (const m of DEMO_MERCHANTS) {
+    const id = demoId(m.slug);
+    await db.put(
+      merchantItem({
+        id,
+        name: m.name,
+        slug: m.slug,
+        phone: m.phone,
+        pin_hash: pinHash(DEMO_PIN),
+        owner_name: m.owner,
+        clabe_last4: "0000",
+        bank_account_id: `sbx_bank_${m.slug}`,
+        bank_status: "ACTIVE",
+        bank_error: null,
+        created_at: new Date().toISOString(),
+      }),
+    );
+    await db.put({ ...K.merchantPhone(m.phone), merchant_id: id });
+    await db.put({ ...K.merchantSlug(m.slug), merchant_id: id });
+    log(`demo merchant ${m.name}: celular ${m.phone}, PIN ${DEMO_PIN}`);
   }
 }
 
@@ -41,6 +49,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (process.env.SEED_DEMO_DATA === "false" || process.env.PEY_MODE === "live") {
     console.log("seed skipped (SEED_DEMO_DATA=false or PEY_MODE=live)");
   } else {
-    await seed(process.env.DATABASE_URL ?? "postgres://puente:puente@localhost:5432/puente");
+    await seed(createDdb(process.env.TABLE_NAME ?? "puente", process.env.DDB_ENDPOINT || "http://localhost:8001"));
   }
 }

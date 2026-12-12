@@ -74,8 +74,15 @@ export async function walletRoutes(app: FastifyInstance, ctx: Ctx) {
     return pushForCharge(ctx, id, to, requestOrigin(req, ctx.cfg), wid);
   });
 
-  // Where can I top up? Only merchants that can receive CoDi.
-  app.get("/v1/merchants", async () => ({
-    merchants: (await ctx.db.query("SELECT id, name, slug FROM merchants WHERE bank_status = 'ACTIVE' ORDER BY name")).rows,
-  }));
+  // Where can I top up? Only merchants that can receive CoDi. GSI1 ya los trae ordenados por nombre.
+  app.get("/v1/merchants", async () => {
+    const rows = await ctx.db.query<{ id: string; name: string; slug: string }>({
+      index: "GSI1",
+      pk: "MERCHANTS",
+      filter: "bank_status = :active",
+      values: { ":active": "ACTIVE" },
+      asc: true,
+    });
+    return { merchants: rows.map((m) => ({ id: m.id, name: m.name, slug: m.slug })) };
+  });
 }

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Ctx } from "../context.js";
+import { K } from "../ddb.js";
 
 let peyCheck: { at: number; value: "ok" | "unauthorized" | "error" } | null = null;
 
@@ -8,7 +9,7 @@ export async function healthRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get("/health", async (_req, reply) => {
     try {
-      await ctx.db.query("SELECT 1");
+      await ctx.db.get(K.issuer());
     } catch {
       return reply.status(503).send({ ok: false, db: "down" });
     }

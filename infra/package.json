@@ -1,0 +1,25 @@
+{
+  "name": "puente-infra",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "puente": "bin/puente.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "synth": "cdk synth",
+    "diff": "cdk diff",
+    "deploy": "cdk deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "aws-cdk": "^2.1031.0",
+    "esbuild": "^0.25.12",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.230.0",
+    "constructs": "^10.4.2"
+  }
+}

@@ -3,7 +3,7 @@ import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { installErrorHandlers } from "../src/errors.js";
-import { installSecurity, pageCsp, RateLimiter } from "../src/security.js";
+import { clientIp, installSecurity, pageCsp, RateLimiter } from "../src/security.js";
 
 describe("RateLimiter", () => {
   it("allows up to max per window, then reports seconds to wait, then resets", () => {
@@ -95,5 +95,22 @@ describe("pageCsp", () => {
     expect(csp).not.toContain("unsafe-eval");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(pageCsp("alert(2)")).not.toBe(csp);
+  });
+});
+
+describe("clientIp", () => {
+  const cfg = loadConfig({ CLIENT_IP_HEADER: "x-puente-ip" });
+  const req = (headers: Record<string, string>) => ({ headers, ip: "203.0.113.9" });
+
+  it("usa el encabezado que reescribe el borde, con o sin puerto, en IPv4 e IPv6", () => {
+    expect(clientIp(req({ "x-puente-ip": "198.51.100.4" }), cfg)).toBe("198.51.100.4");
+    expect(clientIp(req({ "x-puente-ip": "198.51.100.4:51234" }), cfg)).toBe("198.51.100.4");
+    expect(clientIp(req({ "x-puente-ip": "2001:db8::1" }), cfg)).toBe("2001:db8::1");
+    expect(clientIp(req({ "x-puente-ip": "[2001:db8::1]:443" }), cfg)).toBe("2001:db8::1");
+  });
+
+  it("cae en la IP de la conexión si el encabezado no viene, y lo ignora si no está configurado", () => {
+    expect(clientIp(req({}), cfg)).toBe("203.0.113.9");
+    expect(clientIp(req({ "x-puente-ip": "198.51.100.4" }), loadConfig({}))).toBe("203.0.113.9");
   });
 });

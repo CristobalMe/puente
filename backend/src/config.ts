@@ -3,7 +3,10 @@ import { z } from "zod";
 const schema = z.object({
   ENVIRONMENT: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().default(8000),
-  DATABASE_URL: z.string().default("postgres://puente:puente@localhost:5432/puente"),
+  // Tablero único de DynamoDB (ver src/ddb.ts). En AWS lo pone el stack de CDK.
+  TABLE_NAME: z.string().default("puente"),
+  // Solo para desarrollo y pruebas: DynamoDB Local. Vacío = DynamoDB de verdad con el rol de la Lambda.
+  DDB_ENDPOINT: z.string().default(""),
   PUBLIC_API_URL: z.string().default("http://localhost:8000"),
   // Origins allowed to call the API from a browser (the Expo web build). "*" in dev; native apps ignore CORS.
   CORS_ORIGINS: z.string().default("*"),
@@ -13,6 +16,10 @@ const schema = z.object({
   TRUST_PROXY: z.stringbool().default(false),
   // Per-IP limits on login, signup and CoDi push (security.ts).
   RATE_LIMIT: z.stringbool().default(true),
+  // De dónde sale la IP del cliente para esos límites. Vacío = la conexión misma (req.ip).
+  // Detrás de CloudFront va "cloudfront-viewer-address": CloudFront lo reescribe en cada petición,
+  // así que no se puede falsificar (X-Forwarded-For sí: el cliente manda el primer valor).
+  CLIENT_IP_HEADER: z.string().default(""),
   // A merchant session unused for this many days stops working.
   SESSION_TTL_DAYS: z.coerce.number().min(1).default(30),
 
@@ -39,7 +46,8 @@ export type Config = z.infer<typeof schema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const cfg = schema.parse(env);
-  if (cfg.PEY_MODE === "live" && !cfg.PEY_API_KEY) throw new Error("PEY_API_KEY is required when PEY_MODE=live");
+  // Sin PEY_API_KEY la API arranca igual (se despliega primero y la llave se pone después, en SSM):
+  // las llamadas a pey fallan con errors.pey_unauthorized y /health lo reporta como `pey: unauthorized`.
   if (cfg.ENVIRONMENT === "production") {
     if (cfg.PEY_MODE !== "live") throw new Error("PEY_MODE must be 'live' in production");
     if (!cfg.PUBLIC_API_URL.startsWith("https://")) throw new Error("PUBLIC_API_URL must be https");

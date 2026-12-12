@@ -6,23 +6,57 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import pg from "pg";
+import { ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
-import { createPool, type Db } from "../src/db.js";
+import { createDdb, K, type Ddb, type Item } from "../src/ddb.js";
+import { DdbLimiter } from "../src/security.js";
 import { createPey, signStandardWebhook } from "../src/pey/client.js";
 import { PeyError } from "../src/pey/types.js";
-import { migrate } from "../scripts/migrate.js";
+import { createTable } from "../scripts/table.js";
 import { DEMO_MERCHANTS, DEMO_PIN, seed } from "../scripts/seed.js";
 import { verifyIssuerJws, WalletSim } from "./wallet-sim.js";
 
-const url = process.env.TEST_DATABASE_URL ?? "postgres://puente:puente@localhost:5432/puente_test";
+const endpoint = process.env.TEST_DDB_ENDPOINT ?? process.env.DDB_ENDPOINT ?? "http://localhost:8001";
+const table = process.env.TEST_TABLE_NAME ?? "puente_test";
 const SECRET = `whsec_${Buffer.from("test-secret-test-secret-32bytes!").toString("base64")}`;
-const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test", RATE_LIMIT: "false" });
+const cfg = loadConfig({ ENVIRONMENT: "test", TABLE_NAME: table, DDB_ENDPOINT: endpoint, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test", RATE_LIMIT: "false" });
 const demo = DEMO_MERCHANTS[0]!;
 
 let app: FastifyInstance;
-let db: Db;
+let db: Ddb;
+
+/** Todos los items del tablero (DynamoDB Local, tabla chica: un Scan es lo más claro). */
+async function scanAll(): Promise<Item[]> {
+  const out: Item[] = [];
+  let last: Item | undefined;
+  do {
+    const r = await db.doc.send(new ScanCommand({ TableName: table, ExclusiveStartKey: last }));
+    out.push(...((r.Items ?? []) as Item[]));
+    last = r.LastEvaluatedKey;
+  } while (last);
+  return out;
+}
+
+/** El equivalente del TRUNCATE de antes: se van los datos de prueba, se quedan comercios y llave. */
+const TRANSIENT = ["WALLET#", "WKEY#", "CHARGE#", "PR#", "PREF#", "PTX#", "TOPUP#", "PINFAIL#", "RL#"];
+async function clearData() {
+  for (const item of await scanAll()) {
+    if (TRANSIENT.some((p) => String(item.PK).startsWith(p))) await db.delete({ PK: item.PK, SK: item.SK });
+  }
+}
+
+async function paymentRequests(purpose?: "charge" | "topup") {
+  return (await scanAll()).filter((i) => String(i.PK).startsWith("PR#") && (!purpose || i.purpose === purpose));
+}
+
+/** Mueve `last_used_at` de todas las sesiones, para probar la caducidad sin esperar 31 días. */
+async function ageSessions(ms: number) {
+  for (const item of await scanAll()) {
+    if (!String(item.PK).startsWith("SESSION#")) continue;
+    await db.update({ PK: item.PK, SK: item.SK }, "SET last_used_at = :at", { ":at": new Date(Date.now() - ms).toISOString() });
+  }
+}
 let jwk: { x: string; y: string };
 let auth: Record<string, string>;
 let otherAuth: Record<string, string>;
@@ -34,13 +68,9 @@ async function loginAs(phone: string) {
 }
 
 beforeAll(async () => {
-  const admin = new pg.Client({ connectionString: url });
-  await admin.connect();
-  await admin.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  await admin.end();
-  await migrate(url, () => {});
-  await seed(url, () => {});
-  db = createPool(url);
+  await createTable(table, endpoint, { reset: true }, () => {});
+  db = createDdb(table, endpoint);
+  await seed(db, () => {});
   ({ app } = await buildApp(cfg, db, { noPoller: true }));
   jwk = (await app.inject({ url: "/v1/issuer/jwks" })).json().keys[0];
   auth = await loginAs(demo.phone);
@@ -49,11 +79,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
-  await db.end();
 });
 
 beforeEach(async () => {
-  await db.query("TRUNCATE ledger_entries, wallet_payments, payment_requests, charges, wallet_balances, wallets, webhook_events CASCADE");
+  await clearData();
 });
 
 async function newCharge(amount = 4500, headers = auth) {
@@ -143,10 +172,10 @@ describe("onboarding · merchants without API keys", () => {
     const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: DEMO_MERCHANTS[1]!.phone, pin: DEMO_PIN } });
     const headers = { authorization: `Bearer ${res.json().token}` };
     expect((await app.inject({ url: "/v1/merchant/me", headers })).statusCode).toBe(200);
-    await db.query("UPDATE merchant_sessions SET last_used_at = now() - interval '31 days'");
+    await ageSessions(31 * 86_400_000);
     expect((await app.inject({ url: "/v1/merchant/me", headers })).statusCode).toBe(401);
     // Put everything back for the tests that follow.
-    await db.query("UPDATE merchant_sessions SET last_used_at = now()");
+    await ageSessions(0);
     auth = await loginAs(demo.phone);
     otherAuth = await loginAs(DEMO_MERCHANTS[1]!.phone);
   });
@@ -315,7 +344,7 @@ describe("top-ups need the merchant's OK", () => {
     const w = await newWallet();
     const t = await requestTopup(w, 15000);
     expect(t.status).toBe("awaiting_merchant");
-    expect((await db.query("SELECT 1 FROM payment_requests")).rowCount).toBe(0);
+    expect(await paymentRequests()).toEqual([]);
 
     const inbox = (await app.inject({ url: "/v1/merchant/topups", headers: auth })).json().requests;
     expect(inbox).toEqual([expect.objectContaining({ id: t.id, amount_cents: 15000, phone: "··· 5678" })]);
@@ -343,7 +372,7 @@ describe("top-ups need the merchant's OK", () => {
     const cancel = await app.inject({ method: "POST", url: `/v1/wallets/me/topups/${t2.id}/cancel`, headers: { "x-wallet-auth": w.auth() } });
     expect(cancel.statusCode).toBe(200);
     expect((await app.inject({ url: "/v1/merchant/topups", headers: auth })).json().requests).toEqual([]);
-    expect((await db.query("SELECT 1 FROM payment_requests")).rowCount).toBe(0);
+    expect(await paymentRequests()).toEqual([]);
   });
 });
 
@@ -420,7 +449,36 @@ describe("path B · client offline, merchant online (prepaid balance)", () => {
     const push = (await app.inject({ method: "POST", url: `/p/${charge.id}/push`, payload: { phone: "5512345678" } })).json();
     expect((await redeem(charge.id, w.pay(verifyIssuerJws(request, jwk).payload))).statusCode).toBe(200);
     await bankApproves(push.sandbox_url);
-    const pr = (await db.query("SELECT status FROM payment_requests WHERE purpose = 'charge'")).rows[0];
-    expect(pr.status).toBe("needs_refund");
+    const pr = (await paymentRequests("charge"))[0];
+    expect(pr!.status).toBe("needs_refund");
+  });
+});
+
+/**
+ * El contador por IP ya no vive en memoria: en Lambda cada intento puede caer en otro proceso,
+ * así que dos limitadores distintos tienen que sumar sobre el mismo item.
+ */
+describe("límites compartidos en DynamoDB", () => {
+  it("cuenta entre procesos y dice cuántos segundos faltan", async () => {
+    const a = new DdbLimiter(db);
+    const b = new DdbLimiter(db);
+    const key = `test-${Date.now()}`;
+    expect(await a.take(key, 3, 60_000)).toBe(0);
+    expect(await b.take(key, 3, 60_000)).toBe(0);
+    expect(await a.take(key, 3, 60_000)).toBe(0);
+    expect(await b.take(key, 3, 60_000)).toBeGreaterThan(0);
+    expect(await a.take(`${key}-otra`, 3, 60_000)).toBe(0);
+  });
+
+  it("bloquea el PIN tras 5 intentos fallidos aunque cambie de proceso", async () => {
+    const phone = "5500000002";
+    for (let i = 0; i < 5; i++) {
+      const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone, pin: "9999" } });
+      expect(res.json().error.code).toBe("errors.login_failed");
+    }
+    const blocked = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone, pin: DEMO_PIN } });
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().error.code).toBe("errors.too_many_attempts");
+    await db.delete({ PK: `PINFAIL#${phone}`, SK: "COUNT" });
   });
 });

@@ -83,23 +83,6 @@ export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
     return codiQrForCharge(ctx, m.id, id, requestOrigin(req, ctx.cfg));
   });
 
-  // Live status for the merchant screen (Server-Sent Events). The app can also just poll GET above.
-  app.get("/v1/merchant/charges/:id/events", async (req, reply) => {
-    const m = await merchantFromRequest(ctx, req);
-    const { id } = idParams.parse(req.params);
-    const charge = publicCharge(await getCharge(ctx, id, m.id));
-    reply.hijack();
-    reply.raw.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-    const send = (data: object) => reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
-    send({ chargeId: id, status: charge.status, paidVia: charge.paid_via });
-    const off = ctx.events.subscribe(id, send);
-    const ping = setInterval(() => reply.raw.write(": ping\n\n"), 15_000);
-    req.raw.on("close", () => {
-      off();
-      clearInterval(ping);
-    });
-  });
-
   // Path B: the client is offline. The merchant scanned the client's signed payment QR.
   app.post("/v1/merchant/charges/:id/redeem", async (req) => {
     const m = await merchantFromRequest(ctx, req);

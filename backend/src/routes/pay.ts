@@ -4,6 +4,7 @@ import type { Ctx } from "../context.js";
 import { requestOrigin } from "../origin.js";
 import { pageCsp } from "../security.js";
 import { getCharge, publicCharge, pushForCharge } from "../services/charges.js";
+import { getMerchant } from "../services/merchants.js";
 import { esc, mxn, page } from "./html.js";
 
 const idParams = z.object({ id: z.uuid() });
@@ -17,7 +18,7 @@ export async function payRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get("/p/:id", async (req, reply) => {
     const { id } = idParams.parse(req.params);
     const charge = await getCharge(ctx, id);
-    const merchant = (await ctx.db.query("SELECT name FROM merchants WHERE id = $1", [charge.merchant_id])).rows[0] as { name: string };
+    const merchant = await getMerchant(ctx, charge.merchant_id);
     const view = publicCharge(charge);
 
     const body = `

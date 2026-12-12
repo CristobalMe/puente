@@ -1,8 +1,14 @@
 name: puente
 
 x-backend-env: &backend-env
-  DATABASE_URL: postgres://${POSTGRES_USER:-puente}:${POSTGRES_PASSWORD:-puente}@db:5432/${POSTGRES_DB:-puente}
-  TEST_DATABASE_URL: postgres://${POSTGRES_USER:-puente}:${POSTGRES_PASSWORD:-puente}@db:5432/${POSTGRES_DB:-puente}_test
+  # El mismo tablero de DynamoDB que en AWS, servido por dynamodb-local (ver backend/src/ddb.ts).
+  TABLE_NAME: ${TABLE_NAME:-puente}
+  DDB_ENDPOINT: http://db:8000
+  TEST_TABLE_NAME: puente_test
+  TEST_DDB_ENDPOINT: http://db:8000
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  AWS_ACCESS_KEY_ID: local
+  AWS_SECRET_ACCESS_KEY: local
   PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
   CORS_ORIGINS: ${CORS_ORIGINS:-*}
   TRUST_PROXY: ${TRUST_PROXY:-false}
@@ -18,33 +24,33 @@ x-backend-env: &backend-env
 
 services:
   db:
-    image: postgres:16-alpine
+    image: amazon/dynamodb-local:latest
     restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-puente}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-puente}
-      POSTGRES_DB: ${POSTGRES_DB:-puente}
-      TZ: America/Mexico_City
+    # -sharedDb: un solo archivo para todos los clientes (si no, cada juego de credenciales ve
+    # tablas distintas y las pruebas no encontrarían nada).
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    working_dir: /home/dynamodblocal
+    user: root
     ports:
-      # Solo esta máquina: la base no debe quedar abierta a la red (usuario y clave de desarrollo).
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      # Solo esta máquina: la base no debe quedar abierta a la red.
+      - "127.0.0.1:${DDB_PORT:-8001}:8000"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ddbdata:/home/dynamodblocal/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-puente} -d ${POSTGRES_DB:-puente}"]
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000 || exit 1"]
       interval: 3s
       timeout: 3s
       retries: 30
 
-  # One-shot: creates <db>_test if missing, applies SQL migrations, then the idempotent demo seed.
-  # `api` waits for it to exit 0. (No initdb scripts: bind-mounted scripts can be unreadable to the
-  # postgres user on macOS, so the test DB is created over SQL instead.)
-  migrate:
+  # One-shot: crea el tablero (y el de pruebas) y siembra los comercios demo. `api` espera a que salga en 0.
+  # El `npm install` es por el volumen de node_modules: si cambian las dependencias, lo pone al día
+  # (cuando ya están igual no hace nada). Sin esto habría que borrar el volumen a mano.
+  table:
     build:
       context: ./backend
       target: dev
     environment: *backend-env
-    command: ["sh", "-c", "npm run migrate && npm run seed"]
+    command: ["sh", "-c", "npm install --no-audit --no-fund && npm run table && TABLE_NAME=puente_test npm run table && npm run seed"]
     volumes:
       - ./backend:/app
       - api_node_modules:/app/node_modules
@@ -65,7 +71,7 @@ services:
       - ./backend:/app
       - api_node_modules:/app/node_modules
     depends_on:
-      migrate:
+      table:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:8000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -75,5 +81,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  pgdata:
+  ddbdata:
   api_node_modules:

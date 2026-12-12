@@ -112,6 +112,9 @@ export class LivePey implements PeyClient {
   ) {}
 
   private async call<T>(method: "GET" | "POST", path: string, body?: object): Promise<T> {
+    // Puente se despliega antes de que exista la llave (se pone después en SSM). Sin llave no se
+    // molesta a pey: se contesta como lo haría pey ante una llave inválida.
+    if (!this.cfg.PEY_API_KEY) throw new PeyError(401, "NO_API_KEY", "PEY_API_KEY no está configurada");
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.cfg.PEY_API_URL}${path}`, {

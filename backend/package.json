@@ -10,23 +10,24 @@
     "dev": "tsx watch src/main.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/main.js",
-    "migrate": "tsx scripts/migrate.ts",
     "seed": "tsx scripts/seed.ts",
-    "migrate:prod": "node dist/scripts/migrate.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "table": "tsx scripts/table.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-sts": "^3.1189.0",
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-ssm": "^3.1189.0",
+    "@aws-sdk/lib-dynamodb": "^3.1189.0",
+    "@fastify/aws-lambda": "^6.4.2",
     "fastify": "^5.12.8",
-    "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "@types/node": "^22.20.7",
-    "@types/pg": "^8.23.1",
+    "esbuild": "^0.25.12",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",
     "vitest": "^3.2.7"
