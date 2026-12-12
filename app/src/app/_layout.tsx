@@ -5,7 +5,7 @@ import {
   Outfit_800ExtraBold,
   useFonts,
 } from "@expo-google-fonts/outfit";
-import { Stack } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 import { View } from "react-native";
@@ -15,6 +15,7 @@ import { colors, fonts } from "@/theme";
 
 export default function RootLayout() {
   const [loaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold, Outfit_700Bold, Outfit_800ExtraBold });
+  const router = useRouter();
   useEffect(preloadFeedback, []);
   if (!loaded) return <View style={{ flex: 1, backgroundColor: colors.background }} />;
 
@@ -32,7 +33,8 @@ export default function RootLayout() {
           headerBackButtonDisplayMode: "minimal",
           headerBackTitle: "Regresar",
           // Native default back button renders a ~30x30 tap target; this swaps in one sized to the 44x44 minimum.
-          headerLeft: (props) => <BackButton onPress={props.onPress} canGoBack={props.canGoBack} />,
+          // headerLeft props carry no onPress (only canGoBack, tintColor, label, href), so going back is on us.
+          headerLeft: (props) => <BackButton onPress={() => router.back()} canGoBack={props.canGoBack} />,
           contentStyle: { backgroundColor: colors.background },
         }}
       >

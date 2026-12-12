@@ -2,6 +2,7 @@ import { Stack, useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Animated, Pressable, Text, View } from "react-native";
 import { Appear, spring } from "@/components/motion";
+import { TourTarget, useTour } from "@/components/tour";
 import { Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { ApiError } from "@/lib/api";
@@ -24,6 +25,24 @@ export default function MerchantHome() {
   const [notice, setNotice] = useState<string | null>(null);
   const seen = useRef<Set<string> | null>(null);
   const bump = useRef(new Animated.Value(1)).current;
+  const activating = merchant?.bank_status === "PENDING" || merchant?.bank_status === "PROCESSING";
+  const bankTour = useTour("comercio-clabe", [{ target: "bank", title: t("tour.bank.title"), body: t("tour.bank.body") }], activating, merchant?.id);
+  const topupTour = useTour(
+    "comercio-recarga",
+    [{ target: "topup", title: t("tour.topupreq.title"), body: t("tour.topupreq.body") }],
+    !!merchant && requests.length > 0,
+    merchant?.id,
+  );
+  const keypadTour = useTour(
+    "comercio-teclado",
+    [
+      { target: "amount", title: t("tour.keypad.amount.title"), body: t("tour.keypad.amount.body") },
+      { target: "keys", title: t("tour.keypad.keys.title"), body: t("tour.keypad.keys.body") },
+      { target: "charge", title: t("tour.keypad.charge.title"), body: t("tour.keypad.charge.body") },
+    ],
+    !!merchant?.can_charge,
+    merchant?.id,
+  );
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -144,6 +163,7 @@ export default function MerchantHome() {
         }}
       />
       {blocked && (
+        <TourTarget tour={bankTour} id="bank">
         <Card tint={merchant.bank_status === "ERROR" ? "red" : "amber"}>
           <Eyebrow>
             {t("merchant.account")} · CLABE ···{merchant.clabe_last4 ?? "----"}
@@ -157,10 +177,12 @@ export default function MerchantHome() {
           </Body>
           <Button title={t("merchant.refresh")} variant="secondary" size="sm" onPress={refresh} />
         </Card>
+        </TourTarget>
       )}
 
-      {requests.map((r) => (
-        <Appear key={r.id} scale={0.97}>
+      {requests.map((r, i) => (
+        <TourTarget key={r.id} tour={topupTour} id={i === 0 ? "topup" : `topup-${i}`}>
+        <Appear scale={0.97}>
           <Card tint="amber">
             <Eyebrow>
               {t("merchant.topup_request")} · {[r.customer, r.phone].filter(Boolean).join(" ")}
@@ -181,6 +203,7 @@ export default function MerchantHome() {
             </Row>
           </Card>
         </Appear>
+        </TourTarget>
       ))}
       {notice && requests.length === 0 && (
         <Appear key={notice}>
@@ -190,6 +213,7 @@ export default function MerchantHome() {
         </Appear>
       )}
 
+      <TourTarget tour={keypadTour} id="amount">
       <Card tint="dark" pad="lg">
         <Eyebrow color={colors.white}>{t("merchant.charge")}</Eyebrow>
         <Animated.View style={{ transform: [{ scale: bump }], alignSelf: "flex-start" }}>
@@ -198,14 +222,18 @@ export default function MerchantHome() {
           </Title>
         </Animated.View>
       </Card>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+      </TourTarget>
+      <TourTarget tour={keypadTour} id="keys" style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
         {KEYS.map((k) => (
           <Button key={k} title={k} variant="secondary" size="lg" haptic="tap" style={{ width: "31.5%" }} onPress={() => press(k)} />
         ))}
-      </View>
-      <Button title={t("merchant.charge")} variant="success" size="lg" haptic="press" disabled={cents === 0 || blocked} loading={busy} onPress={charge} />
+      </TourTarget>
+      <TourTarget tour={keypadTour} id="charge">
+        <Button title={t("merchant.charge")} variant="success" size="lg" haptic="press" disabled={cents === 0 || blocked} loading={busy} onPress={charge} />
+      </TourTarget>
       {error && <Body color={colors.dangerStrong}>{error}</Body>}
       <Row style={{ justifyContent: "center" }}>
+        <Button title={t("tour.replay")} variant="ghost" size="sm" onPress={() => (blocked ? bankTour.restart() : keypadTour.restart())} />
         <Button
           title={t("merchant.sign_out")}
           variant="ghost"
@@ -216,6 +244,9 @@ export default function MerchantHome() {
           }}
         />
       </Row>
+      {bankTour.element}
+      {keypadTour.element}
+      {topupTour.element}
     </Screen>
   );
 }

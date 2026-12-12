@@ -248,6 +248,11 @@ export async function createCodi(
     }
   } catch (err) {
     if (err instanceof PeyError) {
+      // Reason only (pey's type and message); never the phone number, CLABE or amount.
+      ctx.log.warn({ peyStatus: err.status, peyType: err.type, peyMessage: err.message.slice(0, 200), kind: i.kind }, "pey rejected request");
+      // pey says "El teléfono no está registrado en Banxico": the payer has no CoDi on that number.
+      // That is the customer's to fix in their bank app, so it gets its own code and message.
+      if (err.status === 400 && /no est[aá] registrado en banxico/i.test(err.message)) throw new AppError("errors.codi_not_registered", 400);
       if (err.status === 400) throw new AppError("errors.pey_rejected", 400, { detail: err.message });
       if (err.status === 429) throw new AppError("errors.pey_busy", 429);
       throw new AppError("errors.pey_unavailable", 502, { detail: err.message });

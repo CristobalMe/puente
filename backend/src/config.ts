@@ -8,6 +8,13 @@ const schema = z.object({
   // Origins allowed to call the API from a browser (the Expo web build). "*" in dev; native apps ignore CORS.
   CORS_ORIGINS: z.string().default("*"),
   LOG_JSON: z.stringbool().default(false),
+  // true only behind a proxy you control (ALB, Caddy, ngrok): then X-Forwarded-For gives the real client IP.
+  // If the API is exposed directly it must stay false, or clients could forge their IP and dodge rate limits.
+  TRUST_PROXY: z.stringbool().default(false),
+  // Per-IP limits on login, signup and CoDi push (security.ts).
+  RATE_LIMIT: z.stringbool().default(true),
+  // A merchant session unused for this many days stops working.
+  SESSION_TTL_DAYS: z.coerce.number().min(1).default(30),
 
   // Vigencia de cada cobro (segundos). pey pide al menos 360 s para QR y push CoDi.
   CHARGE_TTL_S: z.coerce.number().min(60).default(600),
@@ -37,6 +44,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.PEY_MODE !== "live") throw new Error("PEY_MODE must be 'live' in production");
     if (!cfg.PUBLIC_API_URL.startsWith("https://")) throw new Error("PUBLIC_API_URL must be https");
     if (cfg.SEED_DEMO_DATA) throw new Error("SEED_DEMO_DATA must be false in production");
+    if (cfg.CORS_ORIGINS.split(",").some((o) => o.trim() === "*")) throw new Error("CORS_ORIGINS must list explicit origins in production");
+    if (!cfg.RATE_LIMIT) throw new Error("RATE_LIMIT must stay on in production");
   }
   return cfg;
 }

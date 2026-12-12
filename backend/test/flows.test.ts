@@ -10,14 +10,15 @@ import pg from "pg";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { createPool, type Db } from "../src/db.js";
-import { signStandardWebhook } from "../src/pey/client.js";
+import { createPey, signStandardWebhook } from "../src/pey/client.js";
+import { PeyError } from "../src/pey/types.js";
 import { migrate } from "../scripts/migrate.js";
 import { DEMO_MERCHANTS, DEMO_PIN, seed } from "../scripts/seed.js";
 import { verifyIssuerJws, WalletSim } from "./wallet-sim.js";
 
 const url = process.env.TEST_DATABASE_URL ?? "postgres://puente:puente@localhost:5432/puente_test";
 const SECRET = `whsec_${Buffer.from("test-secret-test-secret-32bytes!").toString("base64")}`;
-const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test" });
+const cfg = loadConfig({ ENVIRONMENT: "test", DATABASE_URL: url, PEY_WEBHOOK_SECRET: SECRET, PUBLIC_API_URL: "http://test", RATE_LIMIT: "false" });
 const demo = DEMO_MERCHANTS[0]!;
 
 let app: FastifyInstance;
@@ -131,6 +132,24 @@ describe("onboarding · merchants without API keys", () => {
     const res = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { authorization: "Bearer nope" }, payload: { amount_cents: 1 } });
     expect(res.statusCode).toBe(401);
   });
+
+  it("answers an unknown phone exactly like a wrong PIN", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: "5588887777", pin: "1234" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBe("errors.login_failed");
+  });
+
+  it("stops honoring a session idle for longer than SESSION_TTL_DAYS", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: DEMO_MERCHANTS[1]!.phone, pin: DEMO_PIN } });
+    const headers = { authorization: `Bearer ${res.json().token}` };
+    expect((await app.inject({ url: "/v1/merchant/me", headers })).statusCode).toBe(200);
+    await db.query("UPDATE merchant_sessions SET last_used_at = now() - interval '31 days'");
+    expect((await app.inject({ url: "/v1/merchant/me", headers })).statusCode).toBe(401);
+    // Put everything back for the tests that follow.
+    await db.query("UPDATE merchant_sessions SET last_used_at = now()");
+    auth = await loginAs(demo.phone);
+    otherAuth = await loginAs(DEMO_MERCHANTS[1]!.phone);
+  });
 });
 
 describe("step 0 · one QR for both paths", () => {
@@ -159,6 +178,96 @@ describe("step 0 · one QR for both paths", () => {
     });
     expect(res.statusCode).toBe(204);
     expect(res.headers["access-control-allow-headers"]).toContain("x-wallet-auth");
+    expect(res.headers["access-control-allow-headers"]).toContain("x-puente-csrf");
+    // The session cookie needs the exact origin and credentials, never "*".
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:8082");
+    expect(res.headers["access-control-allow-credentials"]).toBe("true");
+  });
+});
+
+describe("pey rejects the push", () => {
+  /** The sandbox bank, except that creating a push fails the way pey does for a phone without CoDi. */
+  async function appWhere(createPush: () => Promise<never>) {
+    const real = createPey(cfg);
+    const pey = new Proxy(real, { get: (t, k) => (k === "createPush" ? createPush : Reflect.get(t, k, t) instanceof Function ? (Reflect.get(t, k, t) as Function).bind(t) : Reflect.get(t, k, t)) });
+    return (await buildApp(cfg, db, { pey, noPoller: true })).app;
+  }
+  const push = async (a: FastifyInstance) => {
+    const { charge } = (await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: auth, payload: { amount_cents: 100 } })).json();
+    return a.inject({ method: "POST", url: `/p/${charge.id}/push`, payload: { phone: "5512345678" } });
+  };
+
+  it("a phone without CoDi gets its own, actionable error code", async () => {
+    const a = await appWhere(async () => {
+      throw new PeyError(400, "CREATE_CODI_PN_ERROR", "El teléfono no está registrado en Banxico.");
+    });
+    const res = await push(a);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe("errors.codi_not_registered");
+    await a.close();
+  });
+
+  it("any other 400 from pey keeps the generic code", async () => {
+    const a = await appWhere(async () => {
+      throw new PeyError(400, "INVALID_AMOUNT", "Monto inválido");
+    });
+    expect((await push(a)).json().error.code).toBe("errors.pey_rejected");
+    await a.close();
+  });
+});
+
+describe("browser sessions · HttpOnly cookie", () => {
+  const web = { "x-puente-session": "cookie" };
+  const csrf = { "x-puente-csrf": "1" };
+  let cookie = "";
+
+  it("login sets an HttpOnly SameSite cookie and keeps the token out of the body", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", headers: web, payload: { phone: demo.phone, pin: DEMO_PIN } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().token).toBeUndefined();
+    expect(res.json().merchant.name).toBeTruthy();
+    const set = String(res.headers["set-cookie"]);
+    expect(set).toMatch(/^puente_session=[\w-]{20,};/);
+    expect(set).toContain("HttpOnly");
+    expect(set).toContain("SameSite=Lax");
+    expect(set).toContain("Path=/");
+    expect(set).not.toContain("Secure"); // plain http in tests
+    cookie = set.split(";")[0]!;
+  });
+
+  it("native clients still get the token in the body and no cookie", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: demo.phone, pin: DEMO_PIN } });
+    expect(res.json().token).toBeTruthy();
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("reads work with the cookie alone", async () => {
+    const res = await app.inject({ url: "/v1/merchant/me", headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("writes with the cookie need the CSRF header", async () => {
+    const payload = { amount_cents: 100 };
+    const no = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { cookie }, payload });
+    expect(no.statusCode).toBe(403);
+    expect(no.json().error.code).toBe("errors.csrf");
+    const yes = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { cookie, ...csrf }, payload });
+    expect(yes.statusCode).toBe(201);
+    // A Bearer token is not ambient, so it needs no CSRF header.
+    const bearer = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: auth, payload });
+    expect(bearer.statusCode).toBe(201);
+  });
+
+  it("a forged cookie is rejected", async () => {
+    const res = await app.inject({ url: "/v1/merchant/me", headers: { cookie: "puente_session=not-a-real-token" } });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("logout revokes the session and clears the cookie", async () => {
+    const out = await app.inject({ method: "POST", url: "/v1/merchant/logout", headers: { cookie, ...csrf }, payload: {} });
+    expect(out.statusCode).toBe(200);
+    expect(String(out.headers["set-cookie"])).toContain("Max-Age=0");
+    expect((await app.inject({ url: "/v1/merchant/me", headers: { cookie } })).statusCode).toBe(401);
   });
 });
 
