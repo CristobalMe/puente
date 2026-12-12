@@ -5,15 +5,16 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Brand } from "@/components/brand";
 import { NetBadge } from "@/components/net-badge";
 import { Appear } from "@/components/motion";
-import { Button, Card, Eyebrow, Field, Title } from "@/components/ui";
+import { Body, Button, Card, Eyebrow, Field, Title } from "@/components/ui";
 import { t } from "@/i18n/messages";
-import { apiUrl, setApiUrl } from "@/lib/api";
+import { apiUrl, canChangeServer, setApiUrl } from "@/lib/api";
 import { colors, space } from "@/theme";
 
 export default function Home() {
   const router = useRouter();
   const [url, setUrl] = useState("");
   const [editing, setEditing] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   useEffect(() => {
     apiUrl().then(setUrl);
   }, []);
@@ -50,22 +51,29 @@ export default function Home() {
         </Appear>
 
         <View style={{ flex: 1 }} />
-        {editing ? (
-          <View style={{ gap: space.sm }}>
-            <Field label={t("home.server")} value={url} onChangeText={setUrl} autoCapitalize="none" keyboardType="url" />
-            <Button
-              title={t("common.save")}
-              variant="dark"
-              size="sm"
-              onPress={async () => {
-                await setApiUrl(url);
-                setEditing(false);
-              }}
-            />
-          </View>
-        ) : (
-          <Button title={t("home.server_edit")} variant="ghost" size="sm" onPress={() => setEditing(true)} />
-        )}
+        {/* In production the server is fixed when the app is built; only development can change it. */}
+        {canChangeServer &&
+          (editing ? (
+            <View style={{ gap: space.sm }}>
+              <Field label={t("home.server")} value={url} onChangeText={setUrl} autoCapitalize="none" keyboardType="url" />
+              {invalid && <Body color={colors.dangerStrong}>{t("home.server_invalid")}</Body>}
+              <Button
+                title={t("common.save")}
+                variant="dark"
+                size="sm"
+                onPress={async () => {
+                  const ok = await setApiUrl(url);
+                  setInvalid(!ok);
+                  if (ok) {
+                    setUrl(await apiUrl());
+                    setEditing(false);
+                  }
+                }}
+              />
+            </View>
+          ) : (
+            <Button title={t("home.server_edit")} variant="ghost" size="sm" onPress={() => setEditing(true)} />
+          ))}
       </View>
     </SafeAreaView>
   );

@@ -122,6 +122,7 @@ app comercio ◄── estado (polling / SSE) ── api (Fastify, :8000) ──
 - **Sesión del comercio.** En la app nativa va en `Authorization: Bearer` y el token vive en Keychain / Keystore. En web es una cookie `HttpOnly` + `SameSite=Lax` (en producción `__Host-` y `Secure`): JavaScript nunca ve el token. Las peticiones que modifican algo con cookie deben llevar `X-Puente-Csrf: 1`. La sesión caduca tras `SESSION_TTL_DAYS` sin uso.
 - **Límites por IP** en login, registro, alta de monedero y push CoDi (`RATE_LIMIT`). Detrás de un proxy (ngrok, ALB) pon `TRUST_PROXY=true`; con la API expuesta directo, `false`.
 - **Producción** (`ENVIRONMENT=production`) se niega a arrancar con `CORS_ORIGINS=*`, sin HTTPS, con datos demo o con los límites apagados. Web y API deben compartir sitio (mismo dominio o subdominios) para que la cookie viaje.
+- **Servidor de la app.** El servidor por defecto se fija al compilar (`PUENTE_API_URL`). En desarrollo la web acepta `?api=` y el botón «Cambiar servidor» con cualquier origen http(s). En producción (`__DEV__` falso) la app **ignora `?api=` y cualquier valor guardado** que no esté en `EXPO_PUBLIC_ALLOWED_API_ORIGINS` (orígenes https separados por comas, también al compilar) y oculta el botón. Sin esto, un enlace manipulado podría mandar el celular y el PIN a otro servidor.
 - La llave privada del monedero del cliente **no debe vivir en un navegador**: el monedero es de la app nativa.
 
 ## Pruebas

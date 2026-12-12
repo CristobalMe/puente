@@ -1,33 +1,43 @@
 import Constants from "expo-constants";
 import { Platform } from "react-native";
+import { acceptServer, parseAllowed, type OriginPolicy } from "./api-origin";
 import * as Storage from "./storage";
 
 /**
- * API base URL. Default comes from app.json `extra.apiUrl`; it can be changed in the app
- * (a phone on Wi-Fi needs your laptop's LAN IP, e.g. http://192.168.1.20:8000, not localhost).
+ * API base URL. The default comes from app.json `extra.apiUrl` (set when the app is built, so trusted).
+ * Anything that can come from outside (the `?api=` link, a saved value, the "Cambiar servidor" field)
+ * must pass api-origin.ts: any http(s) origin while developing, only the build-time allow-list in production.
  */
 const API_KEY = "puente.api_url";
 let cached: string | null = null;
 
+const policy: OriginPolicy = { dev: __DEV__, allowed: parseAllowed(process.env.EXPO_PUBLIC_ALLOWED_API_ORIGINS) };
+/** Whether the user may point the app at another server (development only). */
+export const canChangeServer = policy.dev;
+
 export async function apiUrl() {
   if (cached) return cached;
-  // Web: `?api=https://...` (e.g. a shared ngrok link) sets the server once and is remembered.
-  // Trusted by design, not just regex-shape: anyone who can get a user to open a crafted link
-  // can point the app at a server of their choosing. Fine for this dev/demo flow (no secrets
-  // live only client-side; the backend still owns auth), but don't reuse this pattern once the
-  // app carries real credentials without adding an origin allow-list.
-  const fromQuery = Platform.OS === "web" ? new URLSearchParams(globalThis.location?.search ?? "").get("api") : null;
-  if (fromQuery && /^https?:\/\/[\w.:-]+\/?$/.test(fromQuery)) {
+  // Web: `?api=https://...` (e.g. a shared ngrok link) sets the server once and is remembered. Only
+  // origins the policy accepts: otherwise a crafted link could send the phone and PIN to someone else.
+  const fromQuery = Platform.OS === "web" ? acceptServer(new URLSearchParams(globalThis.location?.search ?? "").get("api"), policy) : null;
+  if (fromQuery) {
     await setApiUrl(fromQuery);
     return cached!;
   }
-  cached = (await Storage.getItem(API_KEY)) ?? ((Constants.expoConfig?.extra?.apiUrl as string) || "http://localhost:8000");
+  const saved = await Storage.getItem(API_KEY);
+  const savedOk = acceptServer(saved, policy);
+  if (saved && !savedOk) await Storage.deleteItem(API_KEY); // saved before the allow-list existed, or planted
+  cached = savedOk ?? ((Constants.expoConfig?.extra?.apiUrl as string) || "http://localhost:8000");
   return cached;
 }
 
+/** Saves the server if the policy accepts it (a missing scheme is read as http). Returns whether it did. */
 export async function setApiUrl(url: string) {
-  cached = url.replace(/\/+$/, "");
-  await Storage.setItem(API_KEY, cached);
+  const ok = acceptServer(/^[a-z][a-z0-9+.-]*:\/\//i.test(url.trim()) ? url : `http://${url.trim()}`, policy);
+  if (!ok) return false;
+  cached = ok;
+  await Storage.setItem(API_KEY, ok);
+  return true;
 }
 
 /** Error with the backend's stable code (`errors.*`), translated by `t()`. Same contract as ROSS. */

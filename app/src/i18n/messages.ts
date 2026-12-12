@@ -8,6 +8,7 @@ const messages = {
   "home.merchant": "Soy comercio",
   "home.server": "Servidor",
   "home.server_edit": "Cambiar servidor",
+  "home.server_invalid": "Dirección no válida. Ejemplo: http://192.168.0.5:8000",
 
   "net.online": "Con internet",
   "net.offline": "Sin internet",
