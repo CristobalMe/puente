@@ -113,6 +113,34 @@ const messages = {
   "status.rejected": "Rechazada",
   "status.expired": "Vencida",
 
+  "tour.step": "Paso {n} de {total}",
+  "tour.next": "Siguiente",
+  "tour.done": "Listo",
+  "tour.skip": "Saltar",
+  "tour.replay": "Ver guía",
+
+  "tour.signup.pin.title": "Tu PIN",
+  "tour.signup.pin.body": "Con tu celular y este PIN entras a tu cuenta. Elige de 4 a 6 números que recuerdes.",
+  "tour.signup.clabe.title": "Tu CLABE",
+  "tour.signup.clabe.body": "Aquí llega el dinero de tus cobros, directo a tu cuenta. Debe ser tuya y de un banco con CoDi.",
+
+  "tour.bank.title": "Estamos activando tu CLABE",
+  "tour.bank.body": "CoDi tarda unos minutos, a veces más. Mientras tanto no puedes cobrar. Toca «Revisar de nuevo» para ver si ya quedó.",
+
+  "tour.keypad.amount.title": "Escribe el monto",
+  "tour.keypad.amount.body": "Aquí ves cuánto vas a cobrar, en pesos.",
+  "tour.keypad.keys.title": "Teclado",
+  "tour.keypad.keys.body": "Toca los números. «00» agrega dos ceros y «⌫» borra el último.",
+  "tour.keypad.charge.title": "Cobrar",
+  "tour.keypad.charge.body": "Al tocarlo se crea el QR para tu cliente.",
+
+  "tour.charge.qr.title": "Este es tu cobro",
+  "tour.charge.qr.body": "Pide a tu cliente que escanee el QR con la cámara de su celular. No necesita instalar nada.",
+  "tour.charge.tabs.title": "¿Prefiere pagar desde su banco?",
+  "tour.charge.tabs.body": "Cambia a «QR CoDi» y tu cliente lo escanea desde la app de su banco.",
+  "tour.charge.scan.title": "¿Cliente sin datos?",
+  "tour.charge.scan.body": "Si paga con la app de Puente sin internet, escanea aquí el QR de su pago.",
+
   "common.cancel": "Cancelar",
   "common.retry": "Reintentar",
   "common.save": "Guardar",

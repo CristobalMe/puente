@@ -2,6 +2,7 @@ import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
 import { Animated } from "react-native";
 import { Segmented, useShake } from "@/components/motion";
+import { TourTarget, useTour } from "@/components/tour";
 import { Body, Button, Eyebrow, Field, Screen } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { feedback } from "@/lib/feedback";
@@ -31,6 +32,10 @@ export default function MerchantSignup() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const shake = useShake();
+  const tour = useTour("comercio-registro", [
+    { target: "pin", title: t("tour.signup.pin.title"), body: t("tour.signup.pin.body") },
+    { target: "clabe", title: t("tour.signup.clabe.title"), body: t("tour.signup.clabe.body") },
+  ]);
 
   const clabeBad = clabe.length === 18 && !clabeOk(clabe);
   const ready = business.trim().length >= 2 && phone.length === 10 && pin.length >= 4 && owner.trim().length >= 3 && clabeOk(clabe);
@@ -57,11 +62,15 @@ export default function MerchantSignup() {
       <Eyebrow>01 · {t("merchant.step_account")}</Eyebrow>
       <Field label={t("merchant.business")} value={business} onChangeText={setBusiness} autoCapitalize="words" maxLength={80} />
       <Field label={t("merchant.phone")} value={phone} onChangeText={(v) => setPhone(digits(v, 10))} keyboardType="number-pad" autoComplete="tel" />
-      <Field label={t("merchant.pin")} value={pin} onChangeText={(v) => setPin(digits(v, 6))} keyboardType="number-pad" secureTextEntry />
+      <TourTarget tour={tour} id="pin">
+        <Field label={t("merchant.pin")} value={pin} onChangeText={(v) => setPin(digits(v, 6))} keyboardType="number-pad" secureTextEntry />
+      </TourTarget>
 
       <Eyebrow style={{ marginTop: 8 }}>02 · {t("merchant.step_bank")}</Eyebrow>
       <Field label={t("merchant.owner")} value={owner} onChangeText={setOwner} autoCapitalize="words" maxLength={120} />
-      <Field label={t("merchant.clabe")} value={clabe} onChangeText={(v) => setClabe(digits(v, 18))} keyboardType="number-pad" />
+      <TourTarget tour={tour} id="clabe">
+        <Field label={t("merchant.clabe")} value={clabe} onChangeText={(v) => setClabe(digits(v, 18))} keyboardType="number-pad" />
+      </TourTarget>
       {clabeBad && <Body color={colors.dangerStrong}>{t("errors.clabe_invalid")}</Body>}
       <Eyebrow>{t("merchant.entity")}</Eyebrow>
       <Segmented
@@ -78,6 +87,7 @@ export default function MerchantSignup() {
         <Button title={t("merchant.create")} variant="success" size="lg" haptic="press" onPress={go} loading={busy} disabled={!ready} />
       </Animated.View>
       {error && <Body color={colors.dangerStrong}>{error}</Body>}
+      {tour.element}
     </Screen>
   );
 }

@@ -4,10 +4,11 @@ import { ActivityIndicator, useWindowDimensions, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 import { Appear, Pulse, Segmented, SuccessMark } from "@/components/motion";
 import { Scanner } from "@/components/scanner";
+import { TourTarget, useTour } from "@/components/tour";
 import { Badge, Body, Button, Card, Eyebrow, Row, Screen, Title } from "@/components/ui";
 import { errorText, t } from "@/i18n/messages";
 import { feedback } from "@/lib/feedback";
-import { codiQr, getCharge, redeem, type Charge } from "@/lib/merchant";
+import { codiQr, getCharge, merchantId, redeem, type Charge } from "@/lib/merchant";
 import { mxn, parseQr } from "@/lib/qr.ts";
 import { colors, space } from "@/theme";
 
@@ -31,6 +32,21 @@ export default function ChargeScreen() {
   const [receipt, setReceipt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // undefined = still reading the id; null = no id stored (falls back to a per-device flag).
+  const [mid, setMid] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    merchantId().then(setMid, () => setMid(null));
+  }, []);
+  const tour = useTour(
+    "comercio-cobro",
+    [
+      { target: "qr", title: t("tour.charge.qr.title"), body: t("tour.charge.qr.body") },
+      { target: "tabs", title: t("tour.charge.tabs.title"), body: t("tour.charge.tabs.body") },
+      { target: "scan", title: t("tour.charge.scan.title"), body: t("tour.charge.scan.body") },
+    ],
+    status === "pending" && mid !== undefined,
+    mid ?? undefined,
+  );
 
   useEffect(() => {
     if (status !== "pending") return;
@@ -107,18 +123,20 @@ export default function ChargeScreen() {
 
       {status === "pending" && !scanning && (
         <>
-          <Segmented
-            options={[
-              { value: "puente", label: t("merchant.tab_puente") },
-              { value: "codi", label: t("merchant.tab_codi") },
-            ]}
-            value={tab}
-            onChange={(v) => {
-              setTab(v);
-              if (v === "codi") showCodi();
-            }}
-          />
-          <View style={{ alignItems: "center", justifyContent: "center", backgroundColor: colors.white, padding: space.lg, minHeight: qrSize + space.lg * 2 }}>
+          <TourTarget tour={tour} id="tabs">
+            <Segmented
+              options={[
+                { value: "puente", label: t("merchant.tab_puente") },
+                { value: "codi", label: t("merchant.tab_codi") },
+              ]}
+              value={tab}
+              onChange={(v) => {
+                setTab(v);
+                if (v === "codi") showCodi();
+              }}
+            />
+          </TourTarget>
+          <TourTarget tour={tour} id="qr" style={{ alignItems: "center", justifyContent: "center", backgroundColor: colors.white, padding: space.lg, minHeight: qrSize + space.lg * 2 }}>
             {value ? (
               <Appear key={tab} scale={0.98} from={0}>
                 <QRCode value={value} size={qrSize} ecl="L" quietZone={8} color={colors.ink} backgroundColor={colors.white} />
@@ -126,16 +144,19 @@ export default function ChargeScreen() {
             ) : codiBusy ? (
               <ActivityIndicator color={colors.primaryStrong} />
             ) : null}
-          </View>
-          <Button
-            title={t("merchant.scan_payment")}
-            variant="dark"
-            size="lg"
-            onPress={() => {
-              setAttempt((n) => n + 1);
-              setScanning(true);
-            }}
-          />
+          </TourTarget>
+          <TourTarget tour={tour} id="scan">
+            <Button
+              title={t("merchant.scan_payment")}
+              variant="dark"
+              size="lg"
+              onPress={() => {
+                setAttempt((n) => n + 1);
+                setScanning(true);
+              }}
+            />
+          </TourTarget>
+          <Button title={t("tour.replay")} variant="ghost" size="sm" onPress={tour.restart} />
         </>
       )}
 
@@ -164,6 +185,7 @@ export default function ChargeScreen() {
           <Body>{error}</Body>
         </Card>
       )}
+      {tour.element}
     </Screen>
   );
 }

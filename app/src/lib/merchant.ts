@@ -3,6 +3,7 @@ import * as Storage from "./storage";
 
 /** Merchant side ("Cobrar"). Phone + PIN sign-in; the session token stays in secure storage. */
 const KEY = "puente.merchant.session";
+const ID_KEY = "puente.merchant.id";
 let token: string | null = null;
 
 export type Merchant = {
@@ -28,6 +29,7 @@ export async function loadSession() {
 async function keep(out: { token: string; merchant: Merchant }) {
   token = out.token;
   await Storage.setItem(KEY, out.token);
+  await Storage.setItem(ID_KEY, out.merchant.id);
   return out.merchant;
 }
 
@@ -51,9 +53,17 @@ export async function signOut() {
   if (token) await api("/v1/merchant/logout", { headers: headers(), body: {} }).catch(() => {});
   token = null;
   await Storage.deleteItem(KEY);
+  await Storage.deleteItem(ID_KEY);
 }
 
-export const me = () => api<Merchant>("/v1/merchant/me", { headers: headers() });
+/** Id of the signed-in merchant (stable across sign-ins); used to scope per-account UI flags like tours. */
+export const merchantId = () => Storage.getItem(ID_KEY);
+
+export async function me() {
+  const m = await api<Merchant>("/v1/merchant/me", { headers: headers() });
+  await Storage.setItem(ID_KEY, m.id); // sessions created before ids were stored pick it up here
+  return m;
+}
 
 export const createCharge = (amountCents: number) =>
   api<{ charge: Charge; qr: string; request: string }>("/v1/merchant/charges", { headers: headers(), body: { amount_cents: amountCents } });
