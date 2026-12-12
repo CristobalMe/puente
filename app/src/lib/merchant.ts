@@ -1,10 +1,19 @@
-import { api } from "./api";
+import { Platform } from "react-native";
+import { api, ApiError } from "./api";
 import * as Storage from "./storage";
 
-/** Merchant side ("Cobrar"). Phone + PIN sign-in; the session token stays in secure storage. */
+/**
+ * Merchant side ("Cobrar"). Phone + PIN sign-in.
+ * Native: the session token lives in secure storage (Keychain / Keystore) and goes in `Authorization`.
+ * Web: the session is an HttpOnly cookie set by the server; scripts never get the token, so an XSS
+ * cannot steal it. Mutating calls add `X-Puente-Csrf` (see backend session-cookie.ts).
+ */
+const web = Platform.OS === "web";
 const KEY = "puente.merchant.session";
 const ID_KEY = "puente.merchant.id";
 let token: string | null = null;
+/** Web only: null = not known yet, false = the server said 401. */
+let webSignedIn: boolean | null = null;
 
 export type Merchant = {
   id: string;
@@ -19,16 +28,35 @@ export type Merchant = {
 };
 export type Charge = { id: string; amount_cents: number; status: "pending" | "paid" | "expired" | "cancelled"; paid_via: "codi" | "wallet" | null; expires_at: string };
 
-const headers = () => ({ authorization: `Bearer ${token}` });
+const headers = (): Record<string, string> => (web ? { "x-puente-csrf": "1" } : { authorization: `Bearer ${token}` });
 
+/** Earlier web builds kept the token in localStorage. Revoke it on the server and remove it. */
+let legacyChecked = false;
+async function dropLegacyWebToken() {
+  if (legacyChecked) return;
+  legacyChecked = true;
+  const old = await Storage.getItem(KEY);
+  if (!old) return;
+  await api("/v1/merchant/logout", { headers: { authorization: `Bearer ${old}` }, body: {} }).catch(() => {});
+  await Storage.deleteItem(KEY);
+}
+
+/** Truthy when there may be a session. On web the cookie is invisible, so `me()` is what really decides. */
 export async function loadSession() {
+  if (web) {
+    await dropLegacyWebToken();
+    return webSignedIn === false ? null : "cookie";
+  }
   token = token ?? (await Storage.getItem(KEY));
   return token;
 }
 
-async function keep(out: { token: string; merchant: Merchant }) {
-  token = out.token;
-  await Storage.setItem(KEY, out.token);
+async function keep(out: { token?: string; merchant: Merchant }) {
+  if (web) webSignedIn = true;
+  else {
+    token = out.token ?? null;
+    if (token) await Storage.setItem(KEY, token);
+  }
   await Storage.setItem(ID_KEY, out.merchant.id);
   return out.merchant;
 }
@@ -42,16 +70,17 @@ export async function signUp(input: {
   entity: "PERSON" | "BUSINESS";
   tax_id?: string;
 }) {
-  return keep(await api<{ token: string; merchant: Merchant }>("/v1/merchants/signup", { body: input }));
+  return keep(await api<{ token?: string; merchant: Merchant }>("/v1/merchants/signup", { body: input }));
 }
 
 export async function signIn(phone: string, pin: string) {
-  return keep(await api<{ token: string; merchant: Merchant }>("/v1/merchants/login", { body: { phone, pin } }));
+  return keep(await api<{ token?: string; merchant: Merchant }>("/v1/merchants/login", { body: { phone, pin } }));
 }
 
 export async function signOut() {
-  if (token) await api("/v1/merchant/logout", { headers: headers(), body: {} }).catch(() => {});
+  if (web || token) await api("/v1/merchant/logout", { headers: headers(), body: {} }).catch(() => {});
   token = null;
+  webSignedIn = false;
   await Storage.deleteItem(KEY);
   await Storage.deleteItem(ID_KEY);
 }
@@ -60,7 +89,14 @@ export async function signOut() {
 export const merchantId = () => Storage.getItem(ID_KEY);
 
 export async function me() {
-  const m = await api<Merchant>("/v1/merchant/me", { headers: headers() });
+  let m: Merchant;
+  try {
+    m = await api<Merchant>("/v1/merchant/me", { headers: headers() });
+  } catch (e) {
+    if (web && e instanceof ApiError && e.status === 401) webSignedIn = false;
+    throw e;
+  }
+  if (web) webSignedIn = true;
   await Storage.setItem(ID_KEY, m.id); // sessions created before ids were stored pick it up here
   return m;
 }

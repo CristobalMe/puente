@@ -5,6 +5,7 @@
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import type { FastifyRequest } from "fastify";
+import { readSessionCookie } from "../session-cookie.js";
 import type { Ctx } from "../context.js";
 import { AppError, conflict, unauthorized } from "../errors.js";
 import { PeyError, type BankEntity } from "../pey/types.js";
@@ -152,18 +153,25 @@ export async function login(ctx: Ctx, phoneRaw: string, pin: string) {
 }
 
 export async function logout(ctx: Ctx, req: FastifyRequest) {
-  const token = bearer(req);
+  const { token } = sessionToken(ctx, req);
   if (token) await ctx.db.query("DELETE FROM merchant_sessions WHERE token_hash = $1", [sha256(token)]);
 }
 
-function bearer(req: FastifyRequest) {
+/** Native apps send a Bearer token; browsers send the HttpOnly session cookie. A Bearer token wins. */
+function sessionToken(ctx: Ctx, req: FastifyRequest) {
   const auth = req.headers.authorization ?? "";
-  return auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (bearer) return { token: bearer, viaCookie: false };
+  return { token: readSessionCookie(ctx.cfg, req), viaCookie: true };
 }
 
 export async function merchantFromRequest(ctx: Ctx, req: FastifyRequest): Promise<Merchant> {
-  const token = bearer(req);
+  const { token, viaCookie } = sessionToken(ctx, req);
   if (!token) throw unauthorized();
+  // Cookies ride along on requests a hostile page can trigger; a custom header cannot be forged cross-site.
+  if (viaCookie && !["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers["x-puente-csrf"] !== "1") {
+    throw new AppError("errors.csrf", 403);
+  }
   const m = (
     await ctx.db.query<Merchant>(
       `UPDATE merchant_sessions s SET last_used_at = now() FROM merchants m

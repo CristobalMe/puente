@@ -31,8 +31,14 @@ export async function buildApp(cfg: Config, db: Db, overrides: { pey?: PeyClient
   app.addHook("onRequest", (req, reply, done) => {
     const origin = req.headers.origin;
     if (origin && (allowed.includes("*") || allowed.includes(origin))) {
-      reply.header("access-control-allow-origin", allowed.includes("*") ? "*" : origin);
-      reply.header("access-control-allow-headers", "authorization, content-type, x-wallet-auth, ngrok-skip-browser-warning");
+      // Credentials (the session cookie) require the exact origin, never "*".
+      reply.header("access-control-allow-origin", origin);
+      reply.header("access-control-allow-credentials", "true");
+      reply.header("vary", "origin");
+      reply.header(
+        "access-control-allow-headers",
+        "authorization, content-type, x-wallet-auth, x-puente-session, x-puente-csrf, ngrok-skip-browser-warning",
+      );
       reply.header("access-control-allow-methods", "GET, POST, OPTIONS");
       reply.header("access-control-max-age", "600");
       if (req.method === "OPTIONS") return reply.code(204).send();

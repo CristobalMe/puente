@@ -177,6 +177,65 @@ describe("step 0 · one QR for both paths", () => {
     });
     expect(res.statusCode).toBe(204);
     expect(res.headers["access-control-allow-headers"]).toContain("x-wallet-auth");
+    expect(res.headers["access-control-allow-headers"]).toContain("x-puente-csrf");
+    // The session cookie needs the exact origin and credentials, never "*".
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:8082");
+    expect(res.headers["access-control-allow-credentials"]).toBe("true");
+  });
+});
+
+describe("browser sessions · HttpOnly cookie", () => {
+  const web = { "x-puente-session": "cookie" };
+  const csrf = { "x-puente-csrf": "1" };
+  let cookie = "";
+
+  it("login sets an HttpOnly SameSite cookie and keeps the token out of the body", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", headers: web, payload: { phone: demo.phone, pin: DEMO_PIN } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().token).toBeUndefined();
+    expect(res.json().merchant.name).toBeTruthy();
+    const set = String(res.headers["set-cookie"]);
+    expect(set).toMatch(/^puente_session=[\w-]{20,};/);
+    expect(set).toContain("HttpOnly");
+    expect(set).toContain("SameSite=Lax");
+    expect(set).toContain("Path=/");
+    expect(set).not.toContain("Secure"); // plain http in tests
+    cookie = set.split(";")[0]!;
+  });
+
+  it("native clients still get the token in the body and no cookie", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/merchants/login", payload: { phone: demo.phone, pin: DEMO_PIN } });
+    expect(res.json().token).toBeTruthy();
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("reads work with the cookie alone", async () => {
+    const res = await app.inject({ url: "/v1/merchant/me", headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("writes with the cookie need the CSRF header", async () => {
+    const payload = { amount_cents: 100 };
+    const no = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { cookie }, payload });
+    expect(no.statusCode).toBe(403);
+    expect(no.json().error.code).toBe("errors.csrf");
+    const yes = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: { cookie, ...csrf }, payload });
+    expect(yes.statusCode).toBe(201);
+    // A Bearer token is not ambient, so it needs no CSRF header.
+    const bearer = await app.inject({ method: "POST", url: "/v1/merchant/charges", headers: auth, payload });
+    expect(bearer.statusCode).toBe(201);
+  });
+
+  it("a forged cookie is rejected", async () => {
+    const res = await app.inject({ url: "/v1/merchant/me", headers: { cookie: "puente_session=not-a-real-token" } });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("logout revokes the session and clears the cookie", async () => {
+    const out = await app.inject({ method: "POST", url: "/v1/merchant/logout", headers: { cookie, ...csrf }, payload: {} });
+    expect(out.statusCode).toBe(200);
+    expect(String(out.headers["set-cookie"])).toContain("Max-Age=0");
+    expect((await app.inject({ url: "/v1/merchant/me", headers: { cookie } })).statusCode).toBe(401);
   });
 });
 

@@ -46,8 +46,11 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   try {
     res = await fetch(`${await apiUrl()}${path}`, {
       method: init.method ?? (init.body ? "POST" : "GET"),
+      // Web: the merchant session is an HttpOnly cookie the browser keeps and this code never sees.
+      ...(Platform.OS === "web" ? { credentials: "include" as const } : {}),
       headers: {
         ...(init.body ? { "content-type": "application/json" } : {}),
+        ...(Platform.OS === "web" ? { "x-puente-session": "cookie" } : {}),
         // ngrok's free tier shows an HTML warning page to browsers unless this header is present.
         "ngrok-skip-browser-warning": "1",
         ...init.headers,

@@ -1,7 +1,8 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../context.js";
 import { requestOrigin } from "../origin.js";
+import { clearSessionCookie, setSessionCookie, wantsCookie } from "../session-cookie.js";
 import { codiQrForCharge, createCharge, getCharge, publicCharge, redeemWalletPayment } from "../services/charges.js";
 import { merchantActivity } from "../services/activity.js";
 import { acceptTopup, merchantTopupInbox, rejectTopup } from "../services/topups.js";
@@ -13,6 +14,14 @@ const pin = z.string().regex(/^\d{4,6}$/);
 
 /** Merchant side of the app. Auth: phone + PIN -> session token (`Authorization: Bearer <token>`). */
 export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
+  /** Browsers ask for a cookie session (`X-Puente-Session: cookie`) and never receive the token in the body. */
+  function withSession<T extends { token: string }>(req: FastifyRequest, reply: FastifyReply, out: T) {
+    if (!wantsCookie(req)) return out;
+    setSessionCookie(ctx.cfg, req, reply, out.token);
+    const { token: _hidden, ...rest } = out;
+    return rest;
+  }
+
   app.post("/v1/merchants/signup", async (req, reply) => {
     const body = z
       .object({
@@ -32,16 +41,17 @@ export async function merchantRoutes(app: FastifyInstance, ctx: Ctx) {
       })
       .parse(req.body);
     reply.status(201);
-    return signup(ctx, body);
+    return withSession(req, reply, await signup(ctx, body));
   });
 
-  app.post("/v1/merchants/login", async (req) => {
+  app.post("/v1/merchants/login", async (req, reply) => {
     const body = z.object({ phone, pin }).parse(req.body);
-    return login(ctx, body.phone, body.pin);
+    return withSession(req, reply, await login(ctx, body.phone, body.pin));
   });
 
-  app.post("/v1/merchant/logout", async (req) => {
+  app.post("/v1/merchant/logout", async (req, reply) => {
     await logout(ctx, req);
+    clearSessionCookie(ctx.cfg, req, reply);
     return { ok: true };
   });
 
