@@ -19,6 +19,8 @@ export async function healthRoutes(app: FastifyInstance, ctx: Ctx) {
       ok: peyCheck.value === "ok",
       db: "ok",
       pey_mode: ctx.pey.mode,
+      // En modo de prueba el dinero no se mueve: el "banco" es /sandbox/codi/<ref>.
+      test_mode: ctx.cfg.TEST_MODE,
       pey: peyCheck.value,
       webhook: ctx.cfg.PEY_WEBHOOK_SECRET ? "on" : "off (confirmación por consulta)",
       issuer_kid: ctx.issuer.kid,

@@ -31,6 +31,11 @@ const schema = z.object({
   // Cada cuánto se consulta a pey el estado de los cobros pendientes (respaldo si el webhook no llega). 0 = apagado.
   PEY_POLL_INTERVAL_S: z.coerce.number().min(0).default(5),
 
+  // Modo de prueba: producción endurecida (cookies __Host-, HSTS, CORS estricto, límites) pero con
+  // el banco simulado en vez de pey. Para enseñar la app y recorrer los dos flujos sin mover dinero.
+  // No convive con PEY_MODE=live: o es prueba, o es de verdad.
+  TEST_MODE: z.stringbool().default(false),
+
   // pey: "sandbox" simula CoDi localmente; "live" llama al API real (https://docs.pey.mx).
   PEY_MODE: z.enum(["sandbox", "live"]).default("sandbox"),
   PEY_API_URL: z.string().default("https://api.pey.mx"),
@@ -48,10 +53,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const cfg = schema.parse(env);
   // Sin PEY_API_KEY la API arranca igual (se despliega primero y la llave se pone después, en SSM):
   // las llamadas a pey fallan con errors.pey_unauthorized y /health lo reporta como `pey: unauthorized`.
+  if (cfg.TEST_MODE && cfg.PEY_MODE === "live") throw new Error("TEST_MODE no puede ir con PEY_MODE=live");
   if (cfg.ENVIRONMENT === "production") {
-    if (cfg.PEY_MODE !== "live") throw new Error("PEY_MODE must be 'live' in production");
+    if (!cfg.TEST_MODE && cfg.PEY_MODE !== "live") throw new Error("PEY_MODE must be 'live' in production (o TEST_MODE=true)");
     if (!cfg.PUBLIC_API_URL.startsWith("https://")) throw new Error("PUBLIC_API_URL must be https");
-    if (cfg.SEED_DEMO_DATA) throw new Error("SEED_DEMO_DATA must be false in production");
+    if (cfg.SEED_DEMO_DATA && !cfg.TEST_MODE) throw new Error("SEED_DEMO_DATA must be false in production");
     if (cfg.CORS_ORIGINS.split(",").some((o) => o.trim() === "*")) throw new Error("CORS_ORIGINS must list explicit origins in production");
     if (!cfg.RATE_LIMIT) throw new Error("RATE_LIMIT must stay on in production");
   }

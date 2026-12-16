@@ -181,6 +181,23 @@ CERT_ARN=arn:aws:acm:us-east-1:...:certificate/... ./desplegar.command
 
 El webhook de pey apunta a `https://<dominio>/v1/webhooks/pey` (portal.pey.mx → Desarrollador). Sin webhook, la confirmación llega por el reloj de EventBridge, que pregunta cada minuto.
 
+### Modo de prueba
+
+Para enseñar la app o recorrer los dos flujos sin mover dinero, sin aflojar nada más (las cookies `__Host-`, HSTS, el CORS y los límites por IP siguen igual que en producción):
+
+```bash
+MODE=test ./desplegar.command                                   # el banco simulado en vez de pey
+cd backend && TABLE_NAME=<tabla> AWS_REGION=us-east-2 \
+  SEED_DEMO_DATA=true PEY_MODE=sandbox npx tsx scripts/seed.ts --remote   # comercios demo
+```
+
+Queda `/sandbox/codi/<ref>` haciendo de app del banco, y los dos comercios demo (celular `5500000001` / `5500000002`, PIN `1234`). `/health` lo dice con `"test_mode": true` y `"pey_mode": "sandbox"`.
+
+Para volver a producción, `./desplegar.command` a secas. Dos cosas pasan solas al arrancar en vivo:
+
+- **Los comercios demo dejan de poder cobrar.** Cualquier comercio con cuenta `sbx_...` pasa a `bank_status = NONE` (si no, cobrarían contra una CLABE que no existe). Borrarlos del todo es a mano.
+- **A una CLABE de verdad nunca la activa el banco simulado.** En modo de prueba, un comercio dado de alta en vivo y todavía pendiente en pey no se marca ACTIVE: se le pregunta a pey, no al simulador.
+
 ### Qué mirar
 
 ```bash

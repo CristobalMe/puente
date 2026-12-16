@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import type { Config } from "./config.js";
 import type { Ctx } from "./context.js";
 import { loadIssuer } from "./crypto/issuer.js";
-import type { Ddb } from "./ddb.js";
+import { K, type Ddb } from "./ddb.js";
 import { AppError, installErrorHandlers } from "./errors.js";
 import { createPey } from "./pey/client.js";
 import type { PeyClient } from "./pey/types.js";
@@ -14,6 +14,25 @@ import { sandboxRoutes } from "./routes/sandbox.js";
 import { walletRoutes } from "./routes/wallets.js";
 import { webhookRoutes } from "./routes/webhooks.js";
 import { startPoller } from "./services/poller.js";
+
+/** Comercios con cuenta de banco simulada: dejan de poder cobrar en cuanto se arranca en vivo. */
+async function neutralizeSandboxMerchants(ctx: Ctx) {
+  const demo = await ctx.db.query<{ id: string }>({
+    index: "GSI1",
+    pk: "MERCHANTS",
+    filter: "bank_status = :active AND (attribute_not_exists(bank_account_id) OR begins_with(bank_account_id, :sbx))",
+    values: { ":active": "ACTIVE", ":sbx": "sbx_" },
+  });
+  for (const m of demo) {
+    await ctx.db.update(
+      K.merchant(m.id),
+      "SET bank_status = :none, bank_error = :msg",
+      { ":none": "NONE", ":msg": "Registra tu CLABE para recibir pagos", ":active": "ACTIVE" },
+      { condition: "bank_status = :active" },
+    );
+    ctx.log.warn({ merchant: m.id }, "sandbox merchant cannot charge in live mode");
+  }
+}
 
 export async function buildApp(
   cfg: Config,
@@ -73,6 +92,11 @@ export async function buildApp(
   await app.register(async (a) => payRoutes(a, ctx));
   await app.register(async (a) => webhookRoutes(a, ctx));
   if (ctx.pey.mode === "sandbox") await app.register(async (a) => sandboxRoutes(a, ctx));
+
+  // Un comercio de demo (cuenta "sbx_...") no puede cobrar de verdad: si esto arranca en vivo,
+  // se le quita el permiso. Así, al volver de modo de prueba a producción, nadie queda cobrando
+  // contra una CLABE que no existe. (Lo mismo hacía la versión con Postgres, en SQL.)
+  if (ctx.pey.mode === "live") await neutralizeSandboxMerchants(ctx);
 
   if (!overrides.noPoller) {
     const stop = startPoller(ctx, (o, msg) => app.log.info(o, msg));

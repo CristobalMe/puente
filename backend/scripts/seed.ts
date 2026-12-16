@@ -49,6 +49,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (process.env.SEED_DEMO_DATA === "false" || process.env.PEY_MODE === "live") {
     console.log("seed skipped (SEED_DEMO_DATA=false or PEY_MODE=live)");
   } else {
-    await seed(createDdb(process.env.TABLE_NAME ?? "puente", process.env.DDB_ENDPOINT || "http://localhost:8001"));
+    // Por defecto siembra en DynamoDB Local. `--remote` lo manda al DynamoDB de la cuenta de AWS,
+    // para el despliegue en modo de prueba (nunca en vivo: el guardia de arriba lo impide).
+    const remote = process.argv.includes("--remote");
+    const table = process.env.TABLE_NAME ?? "puente";
+    if (remote) console.log(`sembrando en AWS · tabla ${table} · región ${process.env.AWS_REGION ?? "us-east-1"}`);
+    await seed(createDdb(table, remote ? undefined : process.env.DDB_ENDPOINT || "http://localhost:8001"));
   }
 }

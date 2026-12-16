@@ -1,0 +1,55 @@
+1
+00:00:00,240 --> 00:00:03,800
+En México, CoDi ya te deja pagar desde el celular.
+
+2
+00:00:05,300 --> 00:00:07,110
+Pero solo si tienes datos.
+
+3
+00:00:07,140 --> 00:00:11,820
+Con Puente, cuando tienes señal, recargas saldo en tu tiendita con CoDi.
+
+4
+00:00:12,540 --> 00:00:14,550
+¿Y cuando te quedas sin datos?
+
+5
+00:00:15,640 --> 00:00:18,130
+Normalmente ahí se pierde la venta.
+
+6
+00:00:18,750 --> 00:00:20,400
+Con Puente, no.
+
+7
+00:00:21,140 --> 00:00:24,630
+El comercio teclea el monto y muestra un solo QR.
+
+8
+00:00:28,140 --> 00:00:30,610
+Tu celular lo escanea sin internet
+
+9
+00:00:32,390 --> 00:00:35,900
+y verifica que el cobro es auténtico y de ese comercio.
+
+10
+00:00:37,040 --> 00:00:40,250
+Confirmas con tu huella y muestras tu pago firmado.
+
+11
+00:00:40,590 --> 00:00:43,980
+El comercio lo escanea con su conexión, y listo.
+
+12
+00:00:44,740 --> 00:00:47,270
+Pagado. Con saldo.
+
+13
+00:00:47,540 --> 00:00:51,760
+Puente. Pagos con CoDi, aunque no tengas datos.
+
+14
+00:00:53,040 --> 00:00:54,980
+Hecho sobre la API de pey.

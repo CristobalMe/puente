@@ -253,6 +253,10 @@ export async function merchantFromRequest(ctx: Ctx, req: FastifyRequest): Promis
 /** While pey is still activating the CLABE for CoDi, ask pey again (at most every 20 s per merchant). */
 export async function refreshBankStatus(ctx: Ctx, m: MerchantItem): Promise<MerchantItem> {
   if (!m.bank_account_id || m.bank_status === "ACTIVE") return m;
+  // En modo de prueba el banco simulado contesta ACTIVE a todo. A una cuenta de pey de verdad no se
+  // le pregunta ahí: diría que ya puede cobrar sin que pey la haya activado, y al volver a producción
+  // ese "ACTIVE" se quedaría pegado (esta función no vuelve a preguntar cuando ya está ACTIVE).
+  if (ctx.pey.mode === "sandbox" && !m.bank_account_id.startsWith("sbx_")) return m;
   const checkedAt = Date.parse((m as Item).bank_checked_at ?? 0) || 0;
   if (checkedAt > Date.now() - 20_000) return m;
   try {

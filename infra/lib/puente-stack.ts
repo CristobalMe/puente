@@ -44,6 +44,8 @@ export type PuenteStackProps = StackProps & {
   certificateArn?: string;
   /** Ruta del export web de Expo (app/dist). Si no existe, el stack sube solo la API. */
   siteDir: string;
+  /** `test` usa el banco simulado (no mueve dinero); `live` llama a pey de verdad. */
+  mode: "test" | "live";
   peyApiKeyParam: string;
   peyWebhookSecretParam: string;
 };
@@ -106,7 +108,9 @@ export class PuenteStack extends Stack {
         CLIENT_IP_HEADER: "x-puente-ip",
         RATE_LIMIT: "true",
         SEED_DEMO_DATA: "false",
-        PEY_MODE: "live",
+        // Producción endurecida en los dos casos; lo único que cambia es quién hace de banco.
+        TEST_MODE: props.mode === "test" ? "true" : "false",
+        PEY_MODE: props.mode === "test" ? "sandbox" : "live",
         PEY_API_KEY_PARAM: props.peyApiKeyParam,
         PEY_WEBHOOK_SECRET_PARAM: props.peyWebhookSecretParam,
         NODE_OPTIONS: "--enable-source-maps",
@@ -204,7 +208,7 @@ function handler(event) {
     });
 
     const distribution = new cloudfront.Distribution(this, "Cdn", {
-      comment: `Puente · ${props.domain}`,
+      comment: `Puente · ${props.domain}${props.mode === "test" ? " (modo de prueba)" : ""}`,
       defaultRootObject: "index.html",
       ...(props.certificateArn
         ? {
@@ -244,6 +248,7 @@ function handler(event) {
 
     new CfnOutput(this, "CloudFrontDomain", { value: distribution.distributionDomainName, description: "Destino del CNAME en Cloudflare" });
     new CfnOutput(this, "PublicUrl", { value: publicUrl });
+    new CfnOutput(this, "Mode", { value: props.mode, description: "test = banco simulado, live = pey de verdad" });
     new CfnOutput(this, "ApiEndpoint", { value: api.apiEndpoint, description: "API Gateway directo (sin CloudFront)" });
     new CfnOutput(this, "TableName", { value: table.tableName });
     new CfnOutput(this, "SiteBucket", { value: site.bucketName });

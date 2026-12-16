@@ -13,6 +13,8 @@ set -e
 cd "$(dirname "$0")" || exit 1
 
 DOMAIN="${PUENTE_DOMAIN:-puente.cmm.fyi}"
+# MODE=test -> banco simulado, sin dinero real. Cualquier otra cosa -> pey en vivo.
+MODE="${MODE:-live}"
 export AWS_REGION="${AWS_REGION:-us-east-2}"
 
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
@@ -21,7 +23,7 @@ if ! aws sts get-caller-identity >/dev/null 2>&1; then
 fi
 
 echo ""
-echo "  Puente -> AWS  ·  dominio ${DOMAIN}  ·  región ${AWS_REGION}"
+echo "  Puente -> AWS  ·  dominio ${DOMAIN}  ·  región ${AWS_REGION}  ·  modo ${MODE}"
 echo ""
 
 echo "[1/2] Compilando la app para web..."
@@ -31,9 +33,9 @@ echo "[2/2] Desplegando la infraestructura..."
 cd infra
 [ -d node_modules ] || npm install
 if [ -n "$CERT_ARN" ]; then
-  npx cdk deploy --require-approval never -c "domain=${DOMAIN}" -c "certArn=${CERT_ARN}"
+  npx cdk deploy --require-approval never -c "domain=${DOMAIN}" -c "mode=${MODE}" -c "certArn=${CERT_ARN}"
 else
-  npx cdk deploy --require-approval never -c "domain=${DOMAIN}"
+  npx cdk deploy --require-approval never -c "domain=${DOMAIN}" -c "mode=${MODE}"
 fi
 
 echo ""
